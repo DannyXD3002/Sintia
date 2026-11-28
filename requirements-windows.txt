@@ -1,0 +1,8 @@
+# Dependencias compatibles con Windows 10/11.
+# En Windows se usa SAPI mediante pyttsx3; Piper/onnxruntime queda opcional
+# porque su disponibilidad depende de la versión y arquitectura de Python.
+anthropic>=2.8
+vosk>=0.3.45
+sounddevice>=0.5
+pyttsx3>=2.90
+pywhispercpp>=1.5.1

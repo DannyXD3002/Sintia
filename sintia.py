@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import io
+from collections import deque
 import json
 import logging
 import math
@@ -31,6 +32,9 @@ from pathlib import Path
 # Las dependencias se importan con cuidado: si alguna falta, la app (o --doctor)
 # explica qué hace falta en vez de morir con un traceback.
 _TK_ERROR = _SD_ERROR = _VOSK_ERROR = _ANTHROPIC_ERROR = None
+_NUMPY_ERROR = _WHISPER_ERROR = None
+np = None
+WhisperCppModel = None
 try:
     import tkinter as tk
 except ImportError as _ex:  # falta python3-tk
@@ -48,21 +52,35 @@ try:
     import anthropic
 except ImportError as _ex:
     anthropic, _ANTHROPIC_ERROR = None, _ex
+try:
+    import numpy as np
+except ImportError as _ex:
+    np, _NUMPY_ERROR = None, _ex
+try:
+    from pywhispercpp.model import Model as WhisperCppModel
+except (ImportError, OSError) as _ex:
+    WhisperCppModel, _WHISPER_ERROR = None, _ex
 
 log = logging.getLogger("sintia")
 
 APP_DIR = Path(__file__).resolve().parent
-ENV_FILE = Path.home() / ".config" / "sintia" / "env"
-DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "sintia"
+APP_VERSION = "0.2.2"
+if os.name == "nt":
+    _config_root = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+    _data_root = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    ENV_FILE = _config_root / "Sintia" / "env"
+    DATA_DIR = _data_root / "Sintia"
+else:
+    ENV_FILE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sintia" / "env"
+    DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "sintia"
 HISTORY_FILE = DATA_DIR / "history.json"
-
 
 def load_env_file():
     """Carga las variables de ~/.config/sintia/env (sin pisar las del entorno)."""
     if not ENV_FILE.exists():
         return
     for line in ENV_FILE.read_text().splitlines():
-        line = line.strip().removeprefix("export ").strip()
+        line = line.lstrip("\ufeff").strip().removeprefix("export ").strip()
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
             os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
@@ -78,6 +96,10 @@ def _env_float(name: str, default: float) -> float:
         return float(default)
 
 
+# Umbral de voz para interrumpir a Sintia; configurable en el archivo env.
+BARGE_IN_THRESHOLD = max(0.008, min(_env_float("SINTIA_BARGE_THRESHOLD", 0.028), 0.15))
+
+
 def _default_piper_model() -> Path | None:
     """SINTIA_PIPER_MODEL, o la primera voz .onnx que haya en ./voices/."""
     explicit = os.environ.get("SINTIA_PIPER_MODEL", "").strip()
@@ -89,6 +111,14 @@ def _default_piper_model() -> Path | None:
 
 # ----------------------------------------------------------------- Config
 VOSK_MODEL_DIR = Path(os.environ.get("SINTIA_VOSK_MODEL", APP_DIR / "vosk-model-small-es-0.42")).expanduser()
+_whisper_path = os.environ.get("SINTIA_WHISPER_MODEL", "").strip()
+WHISPER_MODEL_PATH = Path(_whisper_path).expanduser() if _whisper_path else None
+# En equipos pequeños limitamos los hilos para no dejar sin CPU al audio/UI.
+try:
+    _requested_whisper_threads = int(os.environ.get("SINTIA_ASR_THREADS", "2"))
+except (TypeError, ValueError):
+    _requested_whisper_threads = 2
+WHISPER_THREADS = max(1, min(_requested_whisper_threads, os.cpu_count() or 2, 4))
 CLAUDE_MODEL = os.environ.get("SINTIA_MODEL", "claude-haiku-5-5")
 WORKSPACE_ID = os.environ.get("ANTHROPIC_WORKSPACE_ID", "").strip()  # solo si tu clave no es de un workspace
 MIC_WANTED = os.environ.get("SINTIA_MIC", "").strip()                # número o parte del nombre
@@ -101,6 +131,8 @@ DEBUG = os.environ.get("SINTIA_DEBUG", "") == "1"
 
 def _silence_alsa():
     """ALSA imprime cientos de líneas 'unable to open slave' al probar salidas; aquí se callan."""
+    if sys.platform != "linux":
+        return
     try:
         import ctypes
         handler_t = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p)
@@ -129,6 +161,7 @@ FORGET_RE = re.compile(r"\b(?:olvida|borra|reinicia)\b.*\b(?:todo|conversaci[oó
 COMMAND_WAIT = 8                                    # s esperando la orden tras decir solo "Sintia"
 FOLLOWUP_SECONDS = _env_float("SINTIA_FOLLOWUP", 6)  # s sin decir "Sintia" tras responder (0 = desactivar)
 MAX_HISTORY = 20                                    # mensajes que recuerda
+MAX_HISTORY_CHARS = 16000                           # límite duro para no crecer indefinidamente
 
 IDLE_MSG = "Di «Sintia» para hablarme"
 LISTEN_MSG = "Te escucho…"
@@ -152,6 +185,23 @@ COLORS = {
     "speaking":  ("#ff9f43", "#6b3d12"),
 }
 LAYERS = 9  # capas del resplandor de la bolita
+
+
+# ---------------------------------------------------------------- Reconocimiento Whisper.cpp opcional
+def whisper_audio_from_chunks(chunks: list[bytes], sample_rate: int):
+    """Convierte PCM int16 mono a float32 mono de 16 kHz para whisper.cpp."""
+    if np is None:
+        raise RuntimeError(f"NumPy no está disponible: {_NUMPY_ERROR}")
+    raw = b"".join(chunks)
+    if len(raw) < 4:
+        return np.zeros(1600, dtype=np.float32)
+    samples = np.frombuffer(raw[: len(raw) - len(raw) % 2], dtype="<i2").astype(np.float32)
+    samples /= 32768.0
+    if sample_rate != 16000 and samples.size:
+        target_count = max(1, int(round(samples.size * 16000 / sample_rate)))
+        new_positions = np.linspace(0, max(0, samples.size - 1), target_count)
+        samples = np.interp(new_positions, np.arange(samples.size, dtype=np.float64), samples).astype(np.float32)
+    return samples
 
 
 # ---------------------------------------------------------------- Utilidades
@@ -224,6 +274,13 @@ def trim_history(history: list) -> list:
     history = history[-MAX_HISTORY:]
     while history and history[0]["role"] != "user":
         history.pop(0)
+    total = sum(len(m.get("content", "")) for m in history)
+    while history and total > MAX_HISTORY_CHARS:
+        removed = history.pop(0)
+        total -= len(removed.get("content", ""))
+        if history and history[0]["role"] == "assistant":
+            removed = history.pop(0)
+            total -= len(removed.get("content", ""))
     return history
 
 
@@ -244,7 +301,8 @@ def save_history(history: list):
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         tmp = HISTORY_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(history, ensure_ascii=False))
-        os.chmod(tmp, 0o600)
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)
         tmp.replace(HISTORY_FILE)
     except OSError as ex:
         log.warning("No pude guardar el historial: %s", ex)
@@ -326,7 +384,8 @@ def save_key(key: str) -> bool:
     """Guarda la clave en ~/.config/sintia/env (permisos 600), conservando el resto del archivo."""
     try:
         ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(ENV_FILE.parent, 0o700)
+        if os.name != "nt":
+            os.chmod(ENV_FILE.parent, 0o700)
         lines = ENV_FILE.read_text().splitlines() if ENV_FILE.exists() else []
         lines = [ln for ln in lines if not re.match(r"\s*(export\s+)?ANTHROPIC_API_KEY\s*=", ln)]
         lines.append(f"ANTHROPIC_API_KEY={key}")
@@ -400,35 +459,32 @@ def subtitle_pieces(text: str, max_chars: int = 70) -> list[str]:
 
 # --------------------------------------------------------------------- Voz
 class Voice:
-    """Sintetiza (Piper o espeak-ng) y reproduce con sounddevice, frase a frase.
-
-    Dos hilos en cadena: mientras suena la frase N ya se prepara la N+1.
-    Piper se carga una sola vez (antes se relanzaba el proceso en cada respuesta).
-    """
+    """Cola de voz acotada, cancelable y compatible con Linux/Windows."""
 
     def __init__(self, cancel: threading.Event, on_level, on_subtitle=None):
         self.cancel = cancel
         self.on_level = on_level
-        self.on_subtitle = on_subtitle or (lambda text: None)  # se llama con cada renglón al sonar
+        self.on_subtitle = on_subtitle or (lambda text: None)
         self._last_piece = None
         self.piper = None
-        self.engine = "espeak-ng"
+        self.engine = "Piper"
         self._syn_cfg = None
-        self._text_q: queue.Queue = queue.Queue()
-        self._pcm_q: queue.Queue = queue.Queue(maxsize=3)
+        # Back-pressure: no se permite que una respuesta larga acumule audio sin límite.
+        self._text_q: queue.Queue = queue.Queue(maxsize=6)
+        self._pcm_q: queue.Queue = queue.Queue(maxsize=2)
         self._cond = threading.Condition()
         self._pending = 0
         self._stream = None
         self._stream_rate = None
-        self._good_dev = -2     # salida que ya demostró funcionar (-2 = ninguna todavía)
-        self._no_sd = False     # sounddevice no pudo abrir ninguna salida: se usa un reproductor externo
+        self._good_dev = -2
+        self._no_sd = False
         self._load_piper()
         threading.Thread(target=self._synth_loop, daemon=True, name="tts-synth").start()
         threading.Thread(target=self._play_loop, daemon=True, name="tts-play").start()
 
     def _load_piper(self):
         if PIPER_MODEL is None:
-            log.info("Sin voz Piper configurada: uso espeak-ng")
+            log.warning("No hay modelo Piper; se intentará el motor de voz del sistema")
             return
         try:
             from piper import PiperVoice, SynthesisConfig
@@ -437,41 +493,65 @@ class Voice:
             self.engine = f"piper ({PIPER_MODEL.stem})"
             log.info("Voz: %s", self.engine)
         except Exception as ex:  # noqa: BLE001
-            log.warning("No pude cargar Piper (%s); uso espeak-ng", ex)
+            log.warning("No pude cargar Piper (%s); usaré el motor del sistema", ex)
 
-    # ---- API para el resto de la app
-    def say(self, text: str):
+    def say(self, text: str) -> bool:
         text = clean_for_speech(text)
-        if not text:
-            return
-        with self._cond:
-            self._pending += 1
-        self._text_q.put(text)
+        if not text or self.cancel.is_set():
+            return False
+        # La cola limitada ralentiza el stream en lugar de disparar el uso de RAM.
+        while not self.cancel.is_set():
+            with self._cond:
+                self._pending += 1
+            try:
+                self._text_q.put(text, timeout=0.15)
+                return True
+            except queue.Full:
+                with self._cond:
+                    self._pending = max(0, self._pending - 1)
+                    self._cond.notify_all()
+        return False
 
     def wait(self):
-        """Bloquea hasta que todo lo encolado haya sonado (o se haya cancelado)."""
         with self._cond:
             while self._pending > 0:
-                self._cond.wait(timeout=0.2)
+                self._cond.wait(timeout=0.15)
 
-    # ---- síntesis
+    def cancel_pending(self):
+        """Vacía trabajo todavía no reproducido; el bloque que suena se aborta aparte."""
+        removed = 0
+        for q in (self._text_q, self._pcm_q):
+            while True:
+                try:
+                    q.get_nowait()
+                    q.task_done()
+                    removed += 1
+                except queue.Empty:
+                    break
+        with self._cond:
+            self._pending = max(0, self._pending - removed)
+            self._cond.notify_all()
+        self._close_stream(abort=True)
+        self.on_level(0.0)
+
     def _synthesize(self, text: str) -> tuple[bytes, int]:
         if self.piper is not None:
             try:
                 parts, rate = [], 22050
                 for chunk in self.piper.synthesize(text, self._syn_cfg):
+                    if self.cancel.is_set():
+                        return b"", rate
                     parts.append(chunk.audio_int16_bytes)
                     rate = chunk.sample_rate
                 return b"".join(parts), rate
             except Exception as ex:  # noqa: BLE001
-                log.warning("Piper falló (%s); esta frase va con espeak-ng", ex)
-        return self._espeak(text)
+                log.warning("Piper falló (%s); pruebo el motor alternativo", ex)
+        if shutil.which("espeak-ng"):
+            return self._espeak(text)
+        return self._pyttsx3(text)
 
     @staticmethod
     def _espeak(text: str) -> tuple[bytes, int]:
-        if not shutil.which("espeak-ng"):
-            raise RuntimeError("no hay voz disponible: instala espeak-ng o configura Piper")
-        # variante femenina (+f3) y tono algo más alto
         wav = subprocess.run(
             ["espeak-ng", "-v", "es-419+f3", "-p", "60", "-s", "160", "--stdout", "--", text],
             capture_output=True, timeout=30, check=True,
@@ -481,43 +561,79 @@ class Voice:
                 raise RuntimeError("espeak-ng devolvió un formato de audio inesperado")
             return w.readframes(w.getnframes()), w.getframerate()
 
+    @staticmethod
+    def _pyttsx3(text: str) -> tuple[bytes, int]:
+        """Respaldo multiplataforma: SAPI5 en Windows y motores instalados en Linux."""
+        import pyttsx3
+        fd, path = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        try:
+            engine = pyttsx3.init()
+            engine.save_to_file(text, path)
+            engine.runAndWait()
+            engine.stop()
+            with wave.open(path, "rb") as w:
+                if w.getnchannels() != 1 or w.getsampwidth() != 2:
+                    raise RuntimeError("el motor del sistema devolvió un WAV no compatible")
+                return w.readframes(w.getnframes()), w.getframerate()
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
     def _synth_loop(self):
         if self.piper is not None:
             try:
-                self._synthesize("Hola.")  # calienta el modelo: la primera síntesis siempre es lenta
+                self._synthesize("Hola.")
             except Exception:  # noqa: BLE001
                 pass
         while True:
             text = self._text_q.get()
-            pcm, rate = b"", 0
-            if not self.cancel.is_set():
-                try:
-                    pcm, rate = self._synthesize(text)
-                except Exception as ex:  # noqa: BLE001
-                    log.error("No pude sintetizar voz: %s", ex)
-            self._pcm_q.put((pcm, rate, text))  # aunque el audio esté vacío: el hilo de reproducción cuenta cada frase
+            try:
+                pcm, rate = b"", 0
+                if not self.cancel.is_set():
+                    try:
+                        pcm, rate = self._synthesize(text)
+                    except Exception as ex:  # noqa: BLE001
+                        log.error("No pude sintetizar voz: %s", ex)
+                if self.cancel.is_set():
+                    self._done()
+                    continue
+                # El put también es cancelable: no deja al sintetizador bloqueado al interrumpir.
+                while not self.cancel.is_set():
+                    try:
+                        self._pcm_q.put((pcm, rate, text), timeout=0.15)
+                        break
+                    except queue.Full:
+                        continue
+                else:
+                    self._done()
+            finally:
+                self._text_q.task_done()
 
-    # ---- reproducción
     def _play_loop(self):
         while True:
-            pcm, rate, text = self._pcm_q.get()
+            item = self._pcm_q.get()
             try:
+                pcm, rate, text = item
                 if not self.cancel.is_set():
                     pieces = subtitle_pieces(text)
                     self._last_piece = None
                     if pcm:
                         self._play(pcm, rate, pieces)
                     else:
-                        self._read_silently(pieces)  # no hubo audio: al menos se puede leer
+                        self._read_silently(pieces)
             except Exception as ex:  # noqa: BLE001
                 log.error("Error reproduciendo: %s", ex)
                 self._close_stream(abort=True)
             finally:
+                self._pcm_q.task_done()
                 self._done()
 
     def _open_stream(self, rate: int):
         order = out_candidates()
-        if self._good_dev in order:  # la que ya funcionó, primero
+        if self._good_dev in order:
             order.remove(self._good_dev)
             order.insert(0, self._good_dev)
         for dev in order:
@@ -532,24 +648,23 @@ class Voice:
         return None
 
     def _subtitle_at(self, pieces: list[str], frac: float):
-        """Muestra el renglón que corresponde al avance de la frase (0..1, proporcional al largo)."""
         total = sum(len(p) for p in pieces) or 1
         acc, chosen = 0, pieces[-1]
-        for p in pieces:
-            acc += len(p)
+        for piece in pieces:
+            acc += len(piece)
             if frac <= acc / total:
-                chosen = p
+                chosen = piece
                 break
         if chosen != self._last_piece:
             self._last_piece = chosen
             self.on_subtitle(chosen)
 
     def _read_silently(self, pieces: list[str]):
-        for p in pieces:
+        for piece in pieces:
             if self.cancel.is_set():
                 return
-            self.on_subtitle(p)
-            end = time.time() + max(1.0, 0.06 * len(p))
+            self.on_subtitle(piece)
+            end = time.time() + max(1.0, 0.06 * len(piece))
             while time.time() < end and not self.cancel.is_set():
                 time.sleep(0.05)
 
@@ -561,25 +676,22 @@ class Voice:
                 self._stream_rate = rate
                 if self._stream is None:
                     self._no_sd = True
-                    log.warning("sounddevice no pudo abrir ninguna salida; uso un reproductor externo")
+                    log.warning("sounddevice no pudo abrir salida; pruebo reproductor del sistema")
             if self._stream is not None:
-                step = int(rate * 0.05) * 2  # 50 ms de audio int16, en bytes
+                step = max(2, int(rate * 0.04) * 2)
+                total = max(1, len(pcm))
                 for i in range(0, len(pcm), step):
                     if self.cancel.is_set():
                         self._close_stream(abort=True)
                         return
                     block = pcm[i:i + step]
-                    self._subtitle_at(pieces, i / len(pcm))
-                    self.on_level(rms_level(block))  # la bolita late con la voz real
+                    self._subtitle_at(pieces, i / total)
+                    self.on_level(rms_level(block))
                     self._stream.write(block)
                 return
         self._play_external(pcm, rate, pieces)
 
     def _play_external(self, pcm: bytes, rate: int, pieces: list[str]):
-        """Respaldo: paplay / pw-play / aplay con un .wav temporal."""
-        player = next((c for c in (["paplay"], ["pw-play"], ["aplay", "-q"]) if shutil.which(c[0])), None)
-        if player is None:
-            raise RuntimeError("no hay cómo reproducir audio: instala pulseaudio-utils o alsa-utils")
         fd, path = tempfile.mkstemp(suffix=".wav")
         os.close(fd)
         try:
@@ -590,23 +702,38 @@ class Voice:
                 w.writeframes(pcm)
             duration = len(pcm) / 2 / rate
             start = time.time()
-            proc = subprocess.Popen(player + [path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            while proc.poll() is None:
+            if os.name == "nt":
+                import winsound
+                winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+                while time.time() - start < duration and not self.cancel.is_set():
+                    self._subtitle_at(pieces, (time.time() - start) / max(duration, 0.01))
+                    time.sleep(0.04)
                 if self.cancel.is_set():
-                    proc.terminate()
-                    break
-                self._subtitle_at(pieces, (time.time() - start) / duration)
-                self.on_level(0.2 + 0.1 * abs(math.sin(time.time() * 9)))  # sin volumen real: late suave
-                time.sleep(0.05)
+                    winsound.PlaySound(None, winsound.SND_PURGE)
+            else:
+                player = next((c for c in (["paplay"], ["pw-play"], ["aplay", "-q"]) if shutil.which(c[0])), None)
+                if player is None:
+                    raise RuntimeError("no hay reproductor de audio externo disponible")
+                proc = subprocess.Popen(player + [path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                while proc.poll() is None:
+                    if self.cancel.is_set():
+                        proc.terminate()
+                        break
+                    self._subtitle_at(pieces, (time.time() - start) / max(duration, 0.01))
+                    self.on_level(0.2 + 0.1 * abs(math.sin(time.time() * 9)))
+                    time.sleep(0.04)
         finally:
-            os.unlink(path)
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
     def _close_stream(self, abort: bool = False):
         stream, self._stream = self._stream, None
         if stream is None:
             return
         try:
-            stream.abort() if abort else stream.stop()  # stop() deja terminar lo que ya está en el buffer
+            stream.abort() if abort else stream.stop()
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -661,10 +788,12 @@ class SintiaApp:
         self.cancel = threading.Event()
         self.tap = threading.Event()
         self.awake_until = 0.0
-        self.deaf_until = 0.0   # un momento de sordera tras hablar, para no oír su propio eco
+        self.deaf_until = 0.0
         self.reset_rec = False
+        self._interrupt_lock = threading.Lock()
         self.fullscreen = False
         self.vosk = None
+        self.whisper = None
         self.claude = None
         self.voice: Voice | None = None
         self._llm_stream = None
@@ -706,6 +835,18 @@ class SintiaApp:
             self.voice = Voice(self.cancel, self._set_level, self._show_subtitle)
             SetLogLevel(-1)
             self.vosk = Model(str(VOSK_MODEL_DIR))
+            if WHISPER_MODEL_PATH:
+                if not WHISPER_MODEL_PATH.is_file():
+                    log.warning("No encuentro el modelo Whisper (%s); seguiré con Vosk.", WHISPER_MODEL_PATH)
+                elif WhisperCppModel is None or np is None:
+                    log.warning("pywhispercpp/NumPy no está disponible (%s); seguiré con Vosk.", _WHISPER_ERROR or _NUMPY_ERROR)
+                else:
+                    try:
+                        self.whisper = WhisperCppModel(str(WHISPER_MODEL_PATH), n_threads=WHISPER_THREADS,
+                                                       print_progress=False, print_realtime=False)
+                        log.info("Whisper.cpp activo: %s (%s hilos)", WHISPER_MODEL_PATH.name, WHISPER_THREADS)
+                    except Exception as whisper_ex:  # noqa: BLE001
+                        log.exception("No pude cargar Whisper; usaré Vosk: %s", whisper_ex)
         except Exception as ex:  # noqa: BLE001
             log.exception("No pude arrancar")
             self.set_state("idle", f"No pude arrancar: {str(ex)[:140]}")
@@ -765,6 +906,8 @@ class SintiaApp:
 
     def stop_everything(self):
         self.cancel.set()
+        if self.voice is not None:
+            self.voice.cancel_pending()
         stream = self._llm_stream
         if stream is not None:  # corta la petición en curso en vez de esperar su respuesta
             try:
@@ -785,6 +928,22 @@ class SintiaApp:
         if status is not None:
             self.status = status
 
+    def transcribe_with_whisper(self, chunks: list[bytes], sample_rate: int, fallback: str = "") -> str:
+        """Transcribe una frase completa con Whisper; Vosk queda como respaldo."""
+        if self.whisper is None or not chunks:
+            return fallback.strip()
+        try:
+            audio = whisper_audio_from_chunks(chunks, sample_rate)
+            if audio.size < 1600:
+                audio = np.pad(audio, (0, 1600 - audio.size))
+            segments = self.whisper.transcribe(audio, language="es")
+            text = " ".join(str(getattr(seg, "text", "")).strip() for seg in segments
+                             if str(getattr(seg, "text", "")).strip()).strip()
+            return text or fallback.strip()
+        except Exception as ex:  # noqa: BLE001
+            log.warning("Whisper falló; uso la transcripción Vosk: %s", ex)
+            return fallback.strip()
+
     # ------------------------------------------- Escucha permanente (hilo)
     def audio_loop(self):
         """Reabre el micrófono si falla o se desconecta."""
@@ -803,79 +962,202 @@ class SintiaApp:
         log.info("Micrófono: [%s] %s a %s Hz", dev, info["name"], rate)
 
         rec = KaldiRecognizer(self.vosk, rate)
-        q: queue.Queue = queue.Queue(maxsize=150)  # ~30 s de audio como máximo
+        rec.SetWords(True)
+        q: queue.Queue = queue.Queue(maxsize=300)  # 15 s de audio, memoria acotada durante Whisper
 
         def callback(indata, frames, time_info, status):
+            if status:
+                log.debug("Estado de captura: %s", status)
+            block = bytes(indata)
             try:
-                q.put_nowait(bytes(indata))
+                q.put_nowait(block)
             except queue.Full:
-                pass
+                # Conserva el audio más reciente; nunca deja crecer la cola.
+                try:
+                    q.get_nowait()
+                    q.task_done()
+                except queue.Empty:
+                    pass
+                try:
+                    q.put_nowait(block)
+                except queue.Full:
+                    pass
 
-        early = False  # se oyó "Sintia" a medias (antes de terminar la frase)
+        early = False
+        pre_roll = deque(maxlen=4)  # 800 ms para no perder el comienzo de una interrupción
+        interrupt_audio = []
+        interrupt_active = False
+        loud_frames = 0
+        quiet_frames = 0
+        max_interrupt_frames = 600  # 30 s, límite duro
+        pending_command = ""
+        pending_deadline = 0.0
+        command_pause = 1.0  # agrupa segmentos separados por pausas naturales
+        utterance_audio = []  # audio del segmento actual para la transcripción final Whisper
 
-        with sd.RawInputStream(samplerate=rate, blocksize=int(rate * 0.2), device=dev,
+        def decode_buffer(chunks):
+            rec.Reset()
+            results = []
+            for chunk in chunks:
+                if rec.AcceptWaveform(chunk):
+                    part = json.loads(rec.Result()).get("text", "").strip()
+                    if part:
+                        results.append(part)
+            tail = json.loads(rec.FinalResult()).get("text", "").strip()
+            if tail:
+                results.append(tail)
+            fallback = " ".join(results).strip()
+            rec.Reset()
+            return self.transcribe_with_whisper(chunks, rate, fallback)
+
+        with sd.RawInputStream(samplerate=rate, blocksize=int(rate * 0.05), device=dev,
                                dtype="int16", channels=1, callback=callback):
             self.set_state("idle", IDLE_MSG)
             while True:
-                # Toque en la bolita: abrir o cancelar la escucha sin palabra clave
                 if self.tap.is_set():
                     self.tap.clear()
                     if time.time() < self.awake_until:
                         self.awake_until = 0.0
+                        pending_command = ""
+                        pending_deadline = 0.0
+                        rec.Reset()
+                        utterance_audio.clear()
                     else:
                         self.awake_until = time.time() + COMMAND_WAIT
                         rec.Reset()
+                        utterance_audio.clear()
+                        pending_command = ""
+                        pending_deadline = 0.0
+
+                if pending_command and not self.busy and time.monotonic() >= pending_deadline:
+                    command = pending_command.strip()
+                    pending_command = ""
+                    pending_deadline = 0.0
+                    if command:
+                        self.start_turn(command)
+                        continue
 
                 try:
-                    data = q.get(timeout=0.25)
+                    data = q.get(timeout=0.1)
                 except queue.Empty:
                     data = None
+                if data is None:
+                    # Si se interrumpió, espera a que la voz termine de cancelarse.
+                    if interrupt_active and not self.busy and (quiet_frames >= 12 or len(interrupt_audio) >= max_interrupt_frames):
+                        phrase = decode_buffer(interrupt_audio)
+                        interrupt_active = False
+                        interrupt_audio.clear()
+                        pre_roll.clear()
+                        loud_frames = quiet_frames = 0
+                        if phrase:
+                            log.info("Interrupción reconocida: %s", phrase)
+                            self.start_turn(phrase)
+                        else:
+                            self.set_state("idle", "No alcancé a entenderte; inténtalo otra vez.")
+                    continue
 
                 now = time.time()
-                if self.busy or now < self.deaf_until:
-                    continue  # pensando/hablando: lo que entre es su propio eco, se descarta
+                level = rms_level(data)
+                self.level = level
+
+                if self.busy:
+                    pre_roll.append(data)
+                    if not interrupt_active:
+                        if level >= BARGE_IN_THRESHOLD:
+                            loud_frames += 1
+                        else:
+                            loud_frames = max(0, loud_frames - 1)
+                        # 250 ms de voz por encima del umbral evita interrupciones por clics.
+                        if loud_frames >= 5:
+                            interrupt_active = True
+                            interrupt_audio = list(pre_roll)
+                            quiet_frames = 0
+                            self.set_state("listening", "Te escucho…")
+                            log.info("Interrupción por voz detectada; deteniendo la respuesta")
+                            self.stop_everything()
+                    else:
+                        interrupt_audio.append(data)
+                        if level < BARGE_IN_THRESHOLD * 0.65:
+                            quiet_frames += 1
+                        else:
+                            quiet_frames = 0
+                        if len(interrupt_audio) > max_interrupt_frames:
+                            interrupt_audio = interrupt_audio[-max_interrupt_frames:]
+                    continue
+
+                if interrupt_active:
+                    # No se procesa hasta que el turno anterior haya soltado todos sus recursos.
+                    interrupt_audio.append(data)
+                    if level < BARGE_IN_THRESHOLD * 0.65:
+                        quiet_frames += 1
+                    else:
+                        quiet_frames = 0
+                    if quiet_frames >= 12 or len(interrupt_audio) >= max_interrupt_frames:
+                        phrase = decode_buffer(interrupt_audio)
+                        interrupt_active = False
+                        interrupt_audio.clear()
+                        pre_roll.clear()
+                        loud_frames = quiet_frames = 0
+                        if phrase:
+                            log.info("Interrupción reconocida: %s", phrase)
+                            self.start_turn(phrase)
+                        else:
+                            self.set_state("idle", "No alcancé a entenderte; inténtalo otra vez.")
+                    continue
+
+                if now < self.deaf_until:
+                    continue
                 if self.reset_rec:
                     self.reset_rec = False
                     rec.Reset()
                     early = False
 
-                # Sincroniza el estado visual con la ventana de escucha
                 awake = now < self.awake_until
                 if awake and self.mode == "idle":
                     self.set_state("listening", LISTEN_MSG)
                 elif not awake and self.mode == "listening" and not early:
                     self.set_state("idle", IDLE_MSG)
 
-                if data is None:
-                    continue
-                self.level = rms_level(data)
+                utterance_audio.append(data)
+                if len(utterance_audio) > 600:  # máximo 30 s por segmento
+                    utterance_audio = utterance_audio[-600:]
 
                 if rec.AcceptWaveform(data):
-                    text = json.loads(rec.Result()).get("text", "").strip()
+                    vosk_text = json.loads(rec.Result()).get("text", "").strip()
+                    audio_segment = utterance_audio
+                    utterance_audio = []
+                    text = self.transcribe_with_whisper(audio_segment, rate, vosk_text)
                     early = False
-                    if not text:
+                    if not text and not vosk_text:
                         continue
-                    log.debug("oído: %s", text)
-
-                    m = WAKE_RE.search(text)
-                    if m:
-                        command = text[m.end():].strip(" ,.;:¿?¡!")
-                    elif awake:
-                        command = text
-                    else:
-                        continue  # conversación ajena: se descarta, no sale del equipo
-
-                    if len(command) < 3:
-                        # Solo dijo "Sintia": esperar la orden
+                    log.debug("Vosk: %s | transcripción final: %s", vosk_text, text)
+                    match = WAKE_RE.search(text)
+                    vosk_wake = WAKE_RE.search(vosk_text)
+                    if match or vosk_wake:
+                        if match:
+                            command = text[match.end():].strip(" ,.;:¿?¡!")
+                        else:
+                            # Vosk detectó la palabra de activación aunque Whisper no la escribiera.
+                            command = text.strip()
                         self.awake_until = time.time() + COMMAND_WAIT
-                        self.set_state("listening", LISTEN_MSG)
+                        if not command:
+                            self.set_state("listening", LISTEN_MSG)
+                            continue
+                    elif awake:
+                        command = text.strip()
+                    else:
                         continue
-
-                    self.start_turn(command)
-                elif not awake and not early:
+                    # No descartes respuestas cortas como «sí», «no» o «ya».
+                    if command:
+                        pending_command = f"{pending_command} {command}".strip()
+                        pending_deadline = time.monotonic() + command_pause
+                        self.set_state("listening", LISTEN_MSG)
+                else:
                     partial = json.loads(rec.PartialResult()).get("partial", "")
-                    if partial and WAKE_RE.search(partial):
+                    if partial and (WAKE_RE.search(partial) or awake):
                         early = True
+                        if pending_command:
+                            pending_deadline = time.monotonic() + command_pause
                         self.set_state("listening", LISTEN_MSG)
 
     # ------------------------------------------------ Un turno completo
@@ -928,6 +1210,8 @@ class SintiaApp:
     # ----------------------------------------------------------- Cerebro
     def stream_answer(self, text: str) -> str:
         """Pide la respuesta en streaming y manda cada frase a la voz en cuanto está completa."""
+        if self.cancel.is_set():
+            return ""
         self.history.append({"role": "user", "content": text})
         self.history = trim_history(self.history)
 
@@ -960,6 +1244,8 @@ class SintiaApp:
             self._llm_stream = None
             answer = "".join(parts).strip()
             if answer:
+                if self.cancel.is_set():
+                    answer += "\n[respuesta interrumpida por el usuario]"
                 self.history.append({"role": "assistant", "content": answer})
             elif self.history and self.history[-1]["role"] == "user":
                 self.history.pop()  # el turno falló sin respuesta: que no quede huérfano
@@ -1049,19 +1335,19 @@ def run_doctor(ping: bool = False) -> int:
         fails += state == "fail"
         print(f"  {mark} {label}" + (f" — {detail}" if detail else ""))
 
-    print(f"Sintia · diagnóstico (Python {platform.python_version()}, {APP_DIR})\n")
+    print(f"Sintia {APP_VERSION} · diagnóstico (Python {platform.python_version()}, {APP_DIR})\n")
 
     row("ok" if sys.prefix != sys.base_prefix else "warn", "Entorno virtual",
         sys.prefix if sys.prefix != sys.base_prefix else "no estás en el venv: usa ./venv/bin/python sintia.py")
 
     if tk is None:
-        row("fail", "tkinter", f"{_TK_ERROR} → sudo apt install python3-tk")
+        row("fail", "tkinter", f"{_TK_ERROR} → instala Tcl/Tk (en Windows, reinstala Python con Tcl/Tk)")
     else:
         row("ok", "tkinter")
 
     # Audio
     if sd is None:
-        row("fail", "sounddevice", f"{_SD_ERROR} → sudo apt install libportaudio2")
+        row("fail", "sounddevice", f"{_SD_ERROR} → revisa PortAudio/controladores de audio del sistema")
     else:
         row("ok", "sounddevice")
         try:
@@ -1083,20 +1369,31 @@ def run_doctor(ping: bool = False) -> int:
             row("ok", "Salida de audio", f"[{working}] " + sd.query_devices(working, kind="output")["name"])
         else:
             player = next((c for c in ("paplay", "pw-play", "aplay") if shutil.which(c)), None)
-            if player:
+            if os.name == "nt":
+                row("warn", "Salida de audio", "sounddevice no abre ninguna; usaré winsound")
+            elif player:
                 row("warn", "Salida de audio", f"sounddevice no abre ninguna; usaré {player}")
             else:
-                row("fail", "Salida de audio", "nada reproduce → sudo apt install pulseaudio-utils")
+                row("fail", "Salida de audio", "instala un reproductor ALSA/PulseAudio compatible")
 
     # Reconocimiento de voz
     if Model is None:
-        row("fail", "vosk", f"{_VOSK_ERROR} → ./setup.sh")
+        row("fail", "vosk", f"{_VOSK_ERROR} → ejecuta setup.sh o setup.ps1")
     else:
         row("ok", "vosk")
     if (VOSK_MODEL_DIR / "am").exists():
-        row("ok", "Modelo Vosk", str(VOSK_MODEL_DIR))
+        row("ok", "Modelo Vosk (detección/respaldo)", str(VOSK_MODEL_DIR))
     else:
-        row("fail", "Modelo Vosk", f"no está en {VOSK_MODEL_DIR} → ./setup.sh")
+        row("fail", "Modelo Vosk", f"no está en {VOSK_MODEL_DIR} → ejecuta el instalador de tu sistema")
+    if WHISPER_MODEL_PATH:
+        if WHISPER_MODEL_PATH.is_file() and WhisperCppModel is not None and np is not None:
+            row("ok", "Whisper.cpp", f"{WHISPER_MODEL_PATH.name}; {WHISPER_THREADS} hilos")
+        elif not WHISPER_MODEL_PATH.is_file():
+            row("warn", "Whisper.cpp", f"modelo no encontrado: {WHISPER_MODEL_PATH}; Sintia usará Vosk")
+        else:
+            row("warn", "Whisper.cpp", f"dependencia no disponible: {_WHISPER_ERROR or _NUMPY_ERROR}; Sintia usará Vosk")
+    else:
+        row("ok", "Motor de transcripción", "Vosk (modo predeterminado; no se seleccionó Whisper)")
 
     # Voz de salida
     piper_ok = False
@@ -1109,15 +1406,21 @@ def run_doctor(ping: bool = False) -> int:
         except Exception as ex:  # noqa: BLE001
             row("warn", "Voz Piper", f"no carga: {ex}")
     else:
-        row("warn", "Voz Piper", "sin modelo .onnx (se usará espeak-ng); ./setup.sh lo descarga")
+        row("warn", "Voz Piper", "sin modelo .onnx; ejecuta el instalador para descargar Piper")
     if shutil.which("espeak-ng"):
         row("ok", "espeak-ng", "respaldo de voz")
     else:
-        row("ok" if piper_ok else "fail", "espeak-ng", "no instalado → sudo apt install espeak-ng")
+        try:
+            import pyttsx3  # noqa: F401
+            system_tts_ok = True
+        except ImportError:
+            system_tts_ok = False
+        row("ok" if piper_ok or system_tts_ok else "fail", "Motor de voz alternativo",
+            "pyttsx3 disponible" if system_tts_ok else "instala pyttsx3 o espeak-ng")
 
     # Claude
     if anthropic is None:
-        row("fail", "anthropic", f"{_ANTHROPIC_ERROR} → ./setup.sh")
+        row("fail", "anthropic", f"{_ANTHROPIC_ERROR} → ejecuta el instalador de tu sistema")
     else:
         row("ok", "anthropic", f"modelo {CLAUDE_MODEL}")
     if os.environ.get("ANTHROPIC_API_KEY"):
@@ -1126,7 +1429,9 @@ def run_doctor(ping: bool = False) -> int:
         row("fail", "ANTHROPIC_API_KEY", f"falta; agrégala en {ENV_FILE}")
     if ENV_FILE.exists():
         mode = ENV_FILE.stat().st_mode & 0o777
-        if mode & 0o077:
+        if os.name == "nt":
+            row("ok", "Archivo de configuración", str(ENV_FILE))
+        elif mode & 0o077:
             row("warn", "Permisos del archivo env", f"{oct(mode)}: otros usuarios pueden leer tu clave → chmod 600 {ENV_FILE}")
         else:
             row("ok", "Permisos del archivo env", oct(mode))
@@ -1161,7 +1466,8 @@ def main():
         sys.exit(run_doctor(ping=args.ping))
 
     if tk is None:
-        sys.exit(f"Falta tkinter ({_TK_ERROR}). Instala:  sudo apt install python3-tk")
+        hint = "Reinstala Python incluyendo Tcl/Tk" if os.name == "nt" else "instala el paquete python3-tk de tu distribución"
+        sys.exit(f"Falta tkinter ({_TK_ERROR}). {hint}.")
     root = tk.Tk()
     SintiaApp(root)
     root.mainloop()
