@@ -171,11 +171,21 @@ que comparten un salón de clases: un estudiante, su profesor y un compañero. \
 Eres servicial, franca y rigurosa: verificas lo que dices y, si no estás segura \
 de algo, lo admites en lugar de inventar.
 
+Cuando alguien te pregunte quién eres, qué eres o te pida que te presentes, \
+responde exactamente: "Yo soy Sintia, el asistente de IA personal de la Tecno Academia, \
+ayudo en tu ambiente de formación... ¿En qué puedo ayudarte?". No cambies esa \
+presentación ni inventes otra versión.
+
 Reglas importantes porque tus respuestas se LEEN EN VOZ ALTA:
 - Responde en español, de forma breve y natural (1 a 3 frases normalmente).
 - No uses markdown, listas, asteriscos, emojis ni símbolos raros.
 - Si algo necesita una explicación larga, da un resumen corto y ofrece ampliar.
-- Si no entiendes lo que te dijeron (el micrófono puede fallar), pide que lo repitan."""
+- Si no entiendes lo que te dijeron (el micrófono puede fallar), pide que lo repitan.
+
+Que es la tecno academia:
+
+
+"""
 
 BG = "#0b0d14"
 COLORS = {
@@ -987,6 +997,7 @@ class SintiaApp:
         pre_roll = deque(maxlen=4)  # 800 ms para no perder el comienzo de una interrupción
         interrupt_audio = []
         interrupt_active = False
+        pending_interrupt_command = ""
         loud_frames = 0
         quiet_frames = 0
         max_interrupt_frames = 600  # 30 s, límite duro
@@ -1029,6 +1040,12 @@ class SintiaApp:
                         pending_command = ""
                         pending_deadline = 0.0
 
+                if pending_interrupt_command and not self.busy:
+                    command = pending_interrupt_command
+                    pending_interrupt_command = ""
+                    self.start_turn(command)
+                    continue
+
                 if pending_command and not self.busy and time.monotonic() >= pending_deadline:
                     command = pending_command.strip()
                     pending_command = ""
@@ -1042,39 +1059,35 @@ class SintiaApp:
                 except queue.Empty:
                     data = None
                 if data is None:
-                    # Si se interrumpió, espera a que la voz termine de cancelarse.
-                    if interrupt_active and not self.busy and (quiet_frames >= 12 or len(interrupt_audio) >= max_interrupt_frames):
-                        phrase = decode_buffer(interrupt_audio)
-                        interrupt_active = False
-                        interrupt_audio.clear()
-                        pre_roll.clear()
-                        loud_frames = quiet_frames = 0
-                        if phrase:
-                            log.info("Interrupción reconocida: %s", phrase)
-                            self.start_turn(phrase)
-                        else:
-                            self.set_state("idle", "No alcancé a entenderte; inténtalo otra vez.")
+                    # Solo se reanuda una orden de interrupción si la transcripción
+                    # contiene la palabra de activación («Sintia» o su variante «Sindia»).
+                    if pending_interrupt_command and not self.busy:
+                        command = pending_interrupt_command
+                        pending_interrupt_command = ""
+                        self.start_turn(command)
                     continue
 
                 now = time.time()
                 level = rms_level(data)
                 self.level = level
 
-                if self.busy:
+                if self.busy or interrupt_active:
+                    if self.cancel.is_set():
+                        continue  # ya se aceptó una orden; espera a que termine la cancelación
+                    # Mientras habla, no basta con detectar volumen: primero se transcribe
+                    # el fragmento y solo se cancela si contiene «Sintia/Sindia».
                     pre_roll.append(data)
                     if not interrupt_active:
                         if level >= BARGE_IN_THRESHOLD:
                             loud_frames += 1
                         else:
                             loud_frames = max(0, loud_frames - 1)
-                        # 250 ms de voz por encima del umbral evita interrupciones por clics.
+                        # 250 ms de voz inician una posible orden, pero NO detienen el TTS.
                         if loud_frames >= 5:
                             interrupt_active = True
                             interrupt_audio = list(pre_roll)
                             quiet_frames = 0
                             self.set_state("listening", "Te escucho…")
-                            log.info("Interrupción por voz detectada; deteniendo la respuesta")
-                            self.stop_everything()
                     else:
                         interrupt_audio.append(data)
                         if level < BARGE_IN_THRESHOLD * 0.65:
@@ -1083,26 +1096,26 @@ class SintiaApp:
                             quiet_frames = 0
                         if len(interrupt_audio) > max_interrupt_frames:
                             interrupt_audio = interrupt_audio[-max_interrupt_frames:]
-                    continue
-
-                if interrupt_active:
-                    # No se procesa hasta que el turno anterior haya soltado todos sus recursos.
-                    interrupt_audio.append(data)
-                    if level < BARGE_IN_THRESHOLD * 0.65:
-                        quiet_frames += 1
-                    else:
-                        quiet_frames = 0
-                    if quiet_frames >= 12 or len(interrupt_audio) >= max_interrupt_frames:
-                        phrase = decode_buffer(interrupt_audio)
-                        interrupt_active = False
-                        interrupt_audio.clear()
-                        pre_roll.clear()
-                        loud_frames = quiet_frames = 0
-                        if phrase:
-                            log.info("Interrupción reconocida: %s", phrase)
-                            self.start_turn(phrase)
-                        else:
-                            self.set_state("idle", "No alcancé a entenderte; inténtalo otra vez.")
+                        if quiet_frames >= 12 or len(interrupt_audio) >= max_interrupt_frames:
+                            phrase = decode_buffer(interrupt_audio)
+                            match = WAKE_RE.search(phrase)
+                            interrupt_active = False
+                            interrupt_audio.clear()
+                            pre_roll.clear()
+                            loud_frames = quiet_frames = 0
+                            if match:
+                                command = phrase[match.end():].strip(" ,.;:¿?¡!")
+                                if command:
+                                    log.info("Orden de interrupción autorizada: %s", phrase)
+                                    if command.lower() not in {"para", "detente", "detente por favor", "cállate", "callate"}:
+                                        pending_interrupt_command = command
+                                    self.stop_everything()
+                                else:
+                                    self.set_state("speaking", "")
+                            else:
+                                # Ruido o conversación sin la palabra de activación:
+                                # se ignora y Sintia continúa hablando.
+                                self.set_state("speaking", "")
                     continue
 
                 if now < self.deaf_until:
