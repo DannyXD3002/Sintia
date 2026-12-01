@@ -290,7 +290,7 @@ def _run_inference(model, audio, threads: int):
         n_threads=threads,
         no_speech_thold=1.0,
         max_tokens=16,
-        print_progress=False,
+        print_progress=True,
         print_realtime=False,
     )
 

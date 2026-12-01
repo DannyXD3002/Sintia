@@ -89,7 +89,7 @@ class BenchmarkExecutionTests(unittest.TestCase):
                 model_options.append(options)
 
             def transcribe(self, audio, **options):
-                calls.append((audio, options["n_threads"]))
+                calls.append((audio, options))
 
         class FakeMonitor:
             peak_process_bytes = 0
@@ -111,8 +111,9 @@ class BenchmarkExecutionTests(unittest.TestCase):
 
         self.assertEqual([result["threads"] for result in results], [1, 2])
         self.assertEqual(model_options[0]["context_params"], {"use_gpu": False})
-        self.assertEqual([thread_count for _, thread_count in calls], [1, 1, 1, 2, 2])
+        self.assertEqual([options["n_threads"] for _, options in calls], [1, 1, 1, 2, 2])
         self.assertTrue(all(audio is sample for audio, _ in calls))
+        self.assertTrue(all(options["print_progress"] for _, options in calls))
 
 
 if __name__ == "__main__":
