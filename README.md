@@ -120,6 +120,7 @@ Variables opcionales:
 - `SINTIA_BARGE_THRESHOLD`: sensibilidad de la interrupción por voz (valor inicial `0.028`; menor = más sensible).
 - `SINTIA_WHISPER_MODEL`: ruta al modelo Whisper.cpp seleccionado por el instalador.
 - `SINTIA_ASR_THREADS`: hilos de CPU para Whisper (por defecto 2; en Raspberry Pi conviene mantenerlo bajo).
+- `SINTIA_ASR_TIMEOUT`: segundos máximos que puede bloquear una transcripción Whisper (por defecto 4; si se supera, usa Vosk).
 - `SINTIA_REMEMBER=0`: desactiva el historial persistente.
 
 ## Control de luces con Home Assistant

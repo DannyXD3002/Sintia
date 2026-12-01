@@ -436,9 +436,46 @@ class WhisperAudioTests(unittest.TestCase):
 
         app = sintia.SintiaApp.__new__(sintia.SintiaApp)
         app.whisper = FakeWhisper()
+        app._whisper_lock = threading.Lock()
         result = app.transcribe_with_whisper([b"\x01\x00" * 2000], 16000, "texto vosk")
         self.assertTrue(app.whisper.called)
         self.assertEqual(result, "transcripción mejorada")
+
+    def test_slow_whisper_returns_vosk_and_does_not_queue_another_transcription(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        class SlowWhisper:
+            def __init__(self):
+                self.calls = 0
+
+            def transcribe(self, _audio, language):
+                self.calls += 1
+                self.assert_language = language
+                self.is_daemon = threading.current_thread().daemon
+                started.set()
+                release.wait(timeout=2)
+                return []
+
+        app = sintia.SintiaApp.__new__(sintia.SintiaApp)
+        app.whisper = SlowWhisper()
+        app._whisper_lock = threading.Lock()
+        self.addCleanup(release.set)
+
+        with patch.object(sintia, "WHISPER_TIMEOUT", 0.02):
+            self.assertEqual(
+                app.transcribe_with_whisper([b"\x01\x00" * 2000], 16000, "texto vosk"),
+                "texto vosk",
+            )
+            self.assertTrue(started.wait(timeout=1))
+            self.assertEqual(
+                app.transcribe_with_whisper([b"\x01\x00" * 2000], 16000, "respaldo"),
+                "respaldo",
+            )
+
+        self.assertEqual(app.whisper.calls, 1)
+        self.assertEqual(app.whisper.assert_language, "es")
+        self.assertTrue(app.whisper.is_daemon)
 
 
 if __name__ == "__main__":

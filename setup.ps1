@@ -418,11 +418,15 @@ try {
     } else {
         $ShortcutPython = Join-Path $Root '.venv\Scripts\pythonw.exe'
         if (-not (Test-Path $ShortcutPython)) { $ShortcutPython = $VenvPython }
+        if (-not (Test-Path $VenvPython)) { throw "No encuentro el entorno virtual: $VenvPython" }
+        $ShortcutScript = Join-Path $Root 'sintia.py'
+        if (-not (Test-Path $ShortcutScript)) { throw "No encuentro el programa: $ShortcutScript" }
         $Shortcut.TargetPath = $ShortcutPython
-        $Shortcut.Arguments = '"' + (Join-Path $Root 'sintia.py') + '"'
+        $Shortcut.Arguments = '"' + $ShortcutScript + '"'
         $Shortcut.WorkingDirectory = $Root
         $Shortcut.IconLocation = "$ShortcutPython,0"
     }
+    $Shortcut.Description = 'Abrir Sintia'
     $Shortcut.Save()
     Write-Host "Acceso directo creado: $ShortcutPath" -ForegroundColor Green
 } catch {

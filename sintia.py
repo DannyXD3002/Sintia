@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+import concurrent.futures
 import json
 import logging
 import os
@@ -219,6 +220,7 @@ FORGET_RE = re.compile(r"\b(?:olvida|borra|reinicia)\b.*\b(?:todo|conversaci[oó
 
 COMMAND_WAIT = 8                                    # s esperando la orden tras decir solo "Sintia"
 FOLLOWUP_SECONDS = _env_float("SINTIA_FOLLOWUP", 6)  # s sin decir "Sintia" tras responder (0 = desactivar)
+WHISPER_TIMEOUT = max(1.0, min(_env_float("SINTIA_ASR_TIMEOUT", 4.0), 30.0))
 
 IDLE_MSG = "Di «Sintia» para hablarme"
 LISTEN_MSG = "Te escucho…"
@@ -239,6 +241,27 @@ def whisper_audio_from_chunks(chunks: list[bytes], sample_rate: int):
         new_positions = np.linspace(0, max(0, samples.size - 1), target_count)
         samples = np.interp(new_positions, np.arange(samples.size, dtype=np.float64), samples).astype(np.float32)
     return samples
+
+
+def _whisper_transcribe_sync(model, chunks: list[bytes], sample_rate: int) -> str:
+    audio = whisper_audio_from_chunks(chunks, sample_rate)
+    if audio.size < 1600:
+        audio = np.pad(audio, (0, 1600 - audio.size))
+    segments = model.transcribe(audio, language="es")
+    return " ".join(
+        str(getattr(segment, "text", "")).strip()
+        for segment in segments
+        if str(getattr(segment, "text", "")).strip()
+    ).strip()
+
+
+def _run_whisper_transcription(future, model, chunks: list[bytes], sample_rate: int):
+    if not future.set_running_or_notify_cancel():
+        return
+    try:
+        future.set_result(_whisper_transcribe_sync(model, chunks, sample_rate))
+    except BaseException as ex:
+        future.set_exception(ex)
 
 
 # ---------------------------------------------------------------- Utilidades
@@ -336,6 +359,7 @@ class SintiaApp:
         self.deaf_until = 0.0
         self.reset_rec = False
         self._interrupt_lock = threading.Lock()
+        self._whisper_lock = threading.Lock()
         self.fullscreen = True
         self.booting = False
         self.vosk = None
@@ -556,14 +580,32 @@ class SintiaApp:
         """Transcribe una frase completa con Whisper; Vosk queda como respaldo."""
         if self.whisper is None or not chunks:
             return fallback.strip()
+        if not self._whisper_lock.acquire(blocking=False):
+            log.warning("Whisper sigue ocupado; uso la transcripción Vosk inmediata.")
+            return fallback.strip()
+        future = concurrent.futures.Future()
+        worker = threading.Thread(
+            target=_run_whisper_transcription,
+            args=(future, self.whisper, chunks, sample_rate),
+            daemon=True,
+            name="whisper-transcribe",
+        )
         try:
-            audio = whisper_audio_from_chunks(chunks, sample_rate)
-            if audio.size < 1600:
-                audio = np.pad(audio, (0, 1600 - audio.size))
-            segments = self.whisper.transcribe(audio, language="es")
-            text = " ".join(str(getattr(seg, "text", "")).strip() for seg in segments
-                             if str(getattr(seg, "text", "")).strip()).strip()
+            worker.start()
+        except RuntimeError as ex:
+            self._whisper_lock.release()
+            log.warning("Whisper no pudo iniciar una nueva tarea: %s", ex)
+            return fallback.strip()
+        future.add_done_callback(lambda _future: self._whisper_lock.release())
+        try:
+            text = future.result(timeout=WHISPER_TIMEOUT)
             return text or fallback.strip()
+        except concurrent.futures.TimeoutError:
+            log.warning(
+                "Whisper excedió %s s; uso la transcripción Vosk.",
+                WHISPER_TIMEOUT,
+            )
+            return fallback.strip()
         except Exception as ex:  # noqa: BLE001
             log.warning("Whisper falló; uso la transcripción Vosk: %s", ex)
             return fallback.strip()
