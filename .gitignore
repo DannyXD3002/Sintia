@@ -1,4 +1,8 @@
 .venv/*
-dowloads/*
+venv/
+downloads/*
 vosk*/*
 models/*
+voices/*
+__pycache__/
+*.py[cod]

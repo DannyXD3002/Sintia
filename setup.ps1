@@ -5,6 +5,34 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'Continue'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
+$SetupArgs = @($args | ForEach-Object { [string]$_ })
+$GuiWorker = $SetupArgs -contains '--gui-worker'
+$NoGui = $SetupArgs -contains '--no-gui'
+$SetupArgs = @($SetupArgs | Where-Object { $_ -notin @('--gui-worker', '--no-gui') })
+$IsHelp = $SetupArgs -contains '--help' -or $SetupArgs -contains '-h'
+$IsListModels = $SetupArgs -contains '--list-models'
+if ($SetupArgs -contains '--compile-linux') {
+    throw 'Este instalador solo compila para Windows. Para Linux, ejecuta ./setup.sh --compile-linux.'
+}
+if (-not $GuiWorker -and -not $NoGui -and -not $IsHelp -and -not $IsListModels) {
+    $GuiPython = Get-Command py -ErrorAction SilentlyContinue
+    $GuiPythonArgs = @()
+    if ($GuiPython) {
+        $GuiPythonArgs = @('-3')
+        $GuiPythonCommand = 'py'
+    } else {
+        $GuiPython = Get-Command python -ErrorAction SilentlyContinue
+        if (-not $GuiPython) { throw 'No encuentro Python 3.10+ para abrir la interfaz gráfica.' }
+        $GuiPythonCommand = 'python'
+    }
+    & $GuiPythonCommand @GuiPythonArgs -c 'import tkinter' 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $GuiScript = Join-Path $Root 'setup_gui.py'
+        & $GuiPythonCommand @GuiPythonArgs $GuiScript '--root' $Root '--platform' 'windows' '--' @SetupArgs
+        exit $LASTEXITCODE
+    }
+    Write-Warning 'Tkinter no está disponible en este Python; continuaré en terminal. Reinstala Python incluyendo Tcl/Tk para habilitar la interfaz.'
+}
 
 # Se procesa $args manualmente para aceptar literalmente --model, --modelo, etc.
 $Recreate = $false
@@ -14,26 +42,39 @@ $WhisperModel = ''
 $ModelSelected = $false
 $RegenerateOnly = $false
 $ListModels = $false
-for ($i = 0; $i -lt $args.Count; $i++) {
-    $Arg = [string]$args[$i]
+$PcProfile = $false
+$PerformanceTest = $false
+$CompileRequested = $false
+$CompilePlatform = ''
+for ($i = 0; $i -lt $SetupArgs.Count; $i++) {
+    $Arg = [string]$SetupArgs[$i]
     switch -Regex ($Arg.ToLowerInvariant()) {
         '^--recreate$' { $Recreate = $true; break }
         '^--no-voice$' { $NoVoice = $true; break }
         '^--skip-api-key$' { $SkipApiKey = $true; break }
         '^--(model|modelo)$' {
-            if ($i + 1 -ge $args.Count) { throw "Falta el nombre del modelo después de $Arg" }
-            $i++; $WhisperModel = [string]$args[$i]; $ModelSelected = $true; break
+            if ($i + 1 -ge $SetupArgs.Count) { throw "Falta el nombre del modelo después de $Arg" }
+            $i++; $WhisperModel = [string]$SetupArgs[$i]; $ModelSelected = $true; break
         }
         '^--(regenerate|regenerate-model|regenerar-modelo)$' {
-            if ($i + 1 -ge $args.Count) { throw "Falta el nombre del modelo después de $Arg" }
-            $i++; $WhisperModel = [string]$args[$i]; $ModelSelected = $true; $RegenerateOnly = $true; break
+            if ($i + 1 -ge $SetupArgs.Count) { throw "Falta el nombre del modelo después de $Arg" }
+            $i++; $WhisperModel = [string]$SetupArgs[$i]; $ModelSelected = $true; $RegenerateOnly = $true; break
         }
+        '^--pc$' { $PcProfile = $true; break }
+        '^-p$' { $PerformanceTest = $true; break }
+        '^--compile$' { $CompileRequested = $true; $CompilePlatform = 'windows'; break }
+        '^--compile-windows$' { $CompileRequested = $true; $CompilePlatform = 'windows'; break }
+        '^--compile-linux$' { $CompileRequested = $true; $CompilePlatform = 'linux'; break }
         '^--list-models$' { $ListModels = $true; break }
         '^(--help|-h)$' {
             Write-Host @'
 Uso:
   .\setup.ps1                              instalación normal
   .\setup.ps1 --model tiny                 instalar y activar Tiny Q5_1
+  .\setup.ps1 --pc                         perfil PC: Whisper Large-v3 Turbo Q5_0
+  .\setup.ps1 --pc -p                      medir el equipo y ajustar Whisper
+  .\setup.ps1 --compile                    instalar la app compilada para Windows
+  .\setup.ps1 --compile-windows --pc -p    compilar Windows y calibrar Whisper
   .\setup.ps1 --modelo base                alias en español
   .\setup.ps1 --regenerate base            cambiar modelo sin reinstalar
   .\setup.ps1 --regenerar-modelo small     alias en español
@@ -42,19 +83,21 @@ Uso:
   .\setup.ps1 --recreate                   reconstruir el entorno virtual
   .\setup.ps1 --no-voice                   omitir configuración de voz
   .\setup.ps1 --skip-api-key               no solicitar la clave API
+  .\setup.ps1 --no-gui                      usar el instalador de terminal
   .\setup.ps1 --help                       mostrar esta ayuda
 
 Modelos:
   tiny / tiny-q5_1       Q5_1; menor consumo, recomendado para Pi 4 de 2 GB
   base / base-q5_1       Q5_1; probar en Pi 4 de 8 GB
   small / small-q5_1     Q5_1; experimental y más exigente
+  large-v3-turbo / turbo Q5_0; ~550 MB, requiere más CPU y memoria
   vosk                   desactivar Whisper y usar Vosk
   tiny-full/base-full/small-full  variantes sin cuantizar
 
 Los modelos Whisper se guardan en .\models\whisper.
 La opción --regenerate solo cambia el modelo; requiere una instalación previa.
 Durante tareas largas se muestra un indicador animado; las descargas muestran
-el progreso que proporciona PowerShell.
+un indicador circular y su avance. Usa --no-gui para instalar desde la terminal.
 '@
             exit 0
         }
@@ -63,6 +106,7 @@ el progreso que proporciona PowerShell.
 }
 
 $ModelDir = Join-Path $Root 'models\whisper'
+$WhisperRevision = '5359861c739e955e79d9a303bcbc70fb988958b1'
 $ModelMap = @{
     'vosk' = ''; 'off' = ''; 'none' = ''
     'tiny' = 'ggml-tiny-q5_1.bin'; 'tiny-q5_1' = 'ggml-tiny-q5_1.bin'
@@ -71,13 +115,37 @@ $ModelMap = @{
     'tiny-full' = 'ggml-tiny.bin'; 'tiny-fp16' = 'ggml-tiny.bin'
     'base-full' = 'ggml-base.bin'; 'base-fp16' = 'ggml-base.bin'
     'small-full' = 'ggml-small.bin'; 'small-fp16' = 'ggml-small.bin'
+    'large-v3-turbo' = 'ggml-large-v3-turbo-q5_0.bin'; 'turbo' = 'ggml-large-v3-turbo-q5_0.bin'
 }
+$ModelSha256 = @{
+    'ggml-tiny-q5_1.bin' = '818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7'
+    'ggml-base-q5_1.bin' = '422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898'
+    'ggml-small-q5_1.bin' = 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb'
+    'ggml-tiny.bin' = 'be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21'
+    'ggml-base.bin' = '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe'
+    'ggml-small.bin' = '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b'
+    'ggml-large-v3-turbo-q5_0.bin' = '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2'
+}
+
+if ($CompileRequested -and $CompilePlatform -ne 'windows') {
+    throw 'Este instalador solo compila para Windows. Para Linux, ejecuta ./setup.sh --compile-linux.'
+}
+if ($CompileRequested -and ($RegenerateOnly -or $ListModels)) {
+    throw '--compile no se combina con --regenerate ni --list-models.'
+}
+if ($PcProfile) {
+    if ($ModelSelected -or $ListModels) { throw '--pc no se combina con --model, --regenerate ni --list-models.' }
+    $WhisperModel = 'large-v3-turbo'
+    $ModelSelected = $true
+}
+if ($PerformanceTest -and -not $PcProfile) { throw '-p requiere --pc.' }
 if ($ListModels) {
     Write-Host 'Modelos Whisper.cpp multilingües:'
     Write-Host '  tiny       Q5_1, ~32 MB (menor consumo; Pi 4 de 2 GB)'
     Write-Host '  vosk       desactivar Whisper y volver al motor Vosk'
     Write-Host '  base       Q5_1, ~60 MB (probar Pi 4 de 8 GB)'
     Write-Host '  small      Q5_1, ~181 MB (experimental)'
+    Write-Host '  large-v3-turbo / turbo  Q5_0, ~550 MB (PC; más preciso y exigente)'
     Write-Host '  tiny-full, base-full, small-full (sin cuantizar)'
     Write-Host "`nDescargados:"
     if (Test-Path $ModelDir) {
@@ -86,8 +154,52 @@ if ($ListModels) {
     exit 0
 }
 
-function Write-Step([string]$Message) { Write-Host "`n==> $Message" -ForegroundColor Cyan }
+$Key = ''
+$WhisperFile = ''
+if ($ModelSelected) {
+    $Key = $WhisperModel.ToLowerInvariant()
+    if (-not $ModelMap.ContainsKey($Key)) { throw "Modelo no reconocido: $WhisperModel. Usa --list-models." }
+    $WhisperFile = $ModelMap[$Key]
+}
+if ($PerformanceTest -and -not $WhisperFile) { throw '-p requiere un modelo Whisper; el perfil --pc ya lo selecciona.' }
+if ($GuiWorker) {
+    [Console]::Error.WriteLine('SINTIA_GUI_EVENT:{"type":"stage","message":"Comprobando Python"}')
+}
+Write-Host "`n==> Comprobando Python" -ForegroundColor Cyan
+$Python = Get-Command py -ErrorAction SilentlyContinue
+if ($Python) {
+    & py -3 -c "import sys; assert sys.version_info >= (3,10), 'Sintia necesita Python 3.10 o superior'"
+    if ($LASTEXITCODE -ne 0) { throw 'Instala Python 3.10 o superior desde python.org e incluye Tcl/Tk.' }
+    $Py = 'py'; $PyArgs = @('-3')
+} else {
+    $Python = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $Python) { throw 'No encuentro Python. Instala Python 3.10+ y activa Add Python to PATH.' }
+    & python -c "import sys; assert sys.version_info >= (3,10), 'Sintia necesita Python 3.10 o superior'"
+    if ($LASTEXITCODE -ne 0) { throw 'Instala Python 3.10 o superior.' }
+    $Py = 'python'; $PyArgs = @()
+}
+if ($RegenerateOnly -and $WhisperFile) {
+    $ExistingVenvPython = Join-Path $Root '.venv\Scripts\python.exe'
+    if (-not (Test-Path $ExistingVenvPython)) { throw 'Primero ejecuta .\setup.ps1 --model tiny para instalar Sintia y su motor Whisper.' }
+    & $ExistingVenvPython -c 'import pywhispercpp, numpy' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Falta pywhispercpp. Ejecuta .\setup.ps1 --model tiny para completar la instalación.' }
+}
+
+function Send-GuiEvent([hashtable]$Event) {
+    if ($GuiWorker) {
+        [Console]::Error.WriteLine('SINTIA_GUI_EVENT:' + ($Event | ConvertTo-Json -Compress))
+    }
+}
+function Write-Step([string]$Message) {
+    Send-GuiEvent @{ type = 'stage'; message = $Message }
+    Write-Host "`n==> $Message" -ForegroundColor Cyan
+}
 function Invoke-WithSpinner([string]$Message, [scriptblock]$Action, [object[]]$ArgumentList = @()) {
+    Send-GuiEvent @{ type = 'stage'; message = $Message }
+    if ($GuiWorker) {
+        & $Action @ArgumentList
+        return
+    }
     $Job = Start-Job -ScriptBlock $Action -ArgumentList $ArgumentList
     $Frames = @('|', '/', '-', '\\')
     $Index = 0
@@ -109,6 +221,11 @@ function Invoke-Download([string]$Url, [string]$Destination) {
     $Parent = Split-Path -Parent $Destination
     New-Item -ItemType Directory -Force -Path $Parent | Out-Null
     if ((Test-Path $Destination) -and (Get-Item $Destination).Length -gt 0) { return }
+    if ($GuiWorker) {
+        & $Py @PyArgs (Join-Path $Root 'setup_download.py') --url $Url --destination $Destination
+        if ($LASTEXITCODE -ne 0) { throw "Falló la descarga de $(Split-Path -Leaf $Destination)." }
+        return
+    }
     $Part = "$Destination.part"
     for ($Attempt = 1; $Attempt -le 5; $Attempt++) {
         try {
@@ -125,27 +242,50 @@ function Invoke-Download([string]$Url, [string]$Destination) {
         }
     }
 }
+function Test-WhisperModel([string]$Path) {
+    if (-not (Test-Path $Path) -or (Get-Item $Path).Length -eq 0) { return $false }
+    $Name = Split-Path -Leaf $Path
+    if (-not $ModelSha256.ContainsKey($Name)) { throw "No hay SHA-256 oficial registrado para $Name." }
+    $Actual = (Get-FileHash -Algorithm SHA256 -Path $Path).Hash.ToLowerInvariant()
+    return $Actual -eq $ModelSha256[$Name]
+}
+function Ensure-WhisperModel([string]$Url, [string]$Path) {
+    if (Test-WhisperModel $Path) { return }
+    if (Test-Path $Path) {
+        Write-Warning "El modelo existente no pasó la verificación SHA-256; se descargará de nuevo."
+        Remove-Item -Force $Path
+    }
+    Invoke-Download $Url $Path
+    if (-not (Test-WhisperModel $Path)) {
+        Remove-Item -Force $Path -ErrorAction SilentlyContinue
+        throw "La suma SHA-256 de $Path no coincide; el modelo está incompleto o alterado."
+    }
+}
 
 if ($ModelSelected) {
-    $Key = $WhisperModel.ToLowerInvariant()
-    if (-not $ModelMap.ContainsKey($Key)) { throw "Modelo no reconocido: $WhisperModel. Usa --list-models." }
-    $WhisperFile = $ModelMap[$Key]
+    if ($WhisperFile) {
+        $WhisperUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/$WhisperRevision/$WhisperFile"
+        $WhisperPath = Join-Path $ModelDir $WhisperFile
+        Write-Step "Descargando/seleccionando modelo Whisper.cpp: $WhisperModel"
+        Ensure-WhisperModel $WhisperUrl $WhisperPath
+    }
     $ConfigDir = Join-Path $env:APPDATA 'Sintia'
     New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
     $EnvFile = Join-Path $ConfigDir 'env'
     if (-not (Test-Path $EnvFile)) { New-Item -ItemType File -Path $EnvFile | Out-Null }
     if ($WhisperFile) {
-        $WhisperUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$WhisperFile"
-        $WhisperPath = Join-Path $ModelDir $WhisperFile
-        Write-Step "Descargando/seleccionando modelo Whisper.cpp: $WhisperModel"
-        Invoke-Download $WhisperUrl $WhisperPath
-        $Lines = @(Get-Content $EnvFile | ForEach-Object { $_ -replace "^\uFEFF", "" } | Where-Object { $_ -notmatch '^\s*(SINTIA_WHISPER_MODEL|SINTIA_ASR_THREADS)=' })
+        $Lines = @(Get-Content $EnvFile | ForEach-Object { $_ -replace "^\uFEFF", "" } | Where-Object { $_ -notmatch '^\s*SINTIA_WHISPER_MODEL=' })
+        if ($PcProfile) {
+            $Lines = @($Lines | Where-Object { $_ -notmatch '^\s*SINTIA_ASR_THREADS=' })
+            $Lines += 'SINTIA_ASR_THREADS="4"'
+        } elseif (-not ($Lines | Where-Object { $_ -match '^\s*SINTIA_ASR_THREADS=' })) {
+            $Lines += 'SINTIA_ASR_THREADS="2"'
+        }
         $Lines += ('SINTIA_WHISPER_MODEL="{0}"' -f $WhisperPath)
-        $Lines += 'SINTIA_ASR_THREADS="2"'
         Set-Content -Encoding UTF8 -Path $EnvFile -Value $Lines
         Write-Host "Whisper activado: $WhisperPath" -ForegroundColor Green
     } else {
-        $Lines = @(Get-Content $EnvFile | ForEach-Object { $_ -replace "^\uFEFF", "" } | Where-Object { $_ -notmatch '^\s*(SINTIA_WHISPER_MODEL|SINTIA_ASR_THREADS)=' })
+        $Lines = @(Get-Content $EnvFile | ForEach-Object { $_ -replace "^\uFEFF", "" } | Where-Object { $_ -notmatch '^\s*SINTIA_WHISPER_MODEL=' })
         Set-Content -Encoding UTF8 -Path $EnvFile -Value $Lines
         Write-Host 'Whisper desactivado; Sintia usará Vosk.' -ForegroundColor Green
     }
@@ -153,29 +293,11 @@ if ($ModelSelected) {
 
 if ($RegenerateOnly) {
     if ($WhisperFile) {
-        $ExistingVenvPython = Join-Path $Root '.venv\Scripts\python.exe'
-        if (-not (Test-Path $ExistingVenvPython)) { throw 'Primero ejecuta .\setup.ps1 --model tiny para instalar Sintia y su motor Whisper.' }
-        & $ExistingVenvPython -c 'import pywhispercpp, numpy' | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'Falta pywhispercpp. Ejecuta .\setup.ps1 --model tiny para completar la instalación.' }
         Write-Host "Modelo cambiado a $WhisperModel. Reinicia Sintia para cargarlo." -ForegroundColor Green
     } else {
         Write-Host 'Whisper desactivado; Sintia usará Vosk. Reinicia Sintia.' -ForegroundColor Green
     }
     exit 0
-}
-
-Write-Step 'Comprobando Python'
-$Python = Get-Command py -ErrorAction SilentlyContinue
-if ($Python) {
-    & py -3 -c "import sys; assert sys.version_info >= (3,10), 'Sintia necesita Python 3.10 o superior'"
-    if ($LASTEXITCODE -ne 0) { throw 'Instala Python 3.10 o superior desde python.org e incluye Tcl/Tk.' }
-    $Py = 'py'; $PyArgs = @('-3')
-} else {
-    $Python = Get-Command python -ErrorAction SilentlyContinue
-    if (-not $Python) { throw 'No encuentro Python. Instala Python 3.10+ y activa Add Python to PATH.' }
-    & python -c "import sys; assert sys.version_info >= (3,10), 'Sintia necesita Python 3.10 o superior'"
-    if ($LASTEXITCODE -ne 0) { throw 'Instala Python 3.10 o superior.' }
-    $Py = 'python'; $PyArgs = @()
 }
 
 $VenvPython = Join-Path $Root '.venv\Scripts\python.exe'
@@ -186,14 +308,18 @@ if (-not (Test-Path $VenvPython)) {
 }
 Invoke-WithSpinner 'Actualizando pip' { param($PythonExe) & $PythonExe -m pip install --upgrade pip; if ($LASTEXITCODE -ne 0) { throw 'No pude actualizar pip.' } } @($VenvPython)
 Invoke-WithSpinner 'Instalando dependencias Python' { param($PythonExe, $WorkingRoot) & $PythonExe -m pip install --retries 5 --timeout 30 -r (Join-Path $WorkingRoot 'requirements-windows.txt'); if ($LASTEXITCODE -ne 0) { throw 'Falló la instalación de dependencias Python.' } } @($VenvPython, $Root)
+if ($CompileRequested) {
+    Invoke-WithSpinner 'Instalando herramientas de compilación' { param($PythonExe, $WorkingRoot) & $PythonExe -m pip install --retries 5 --timeout 30 -r (Join-Path $WorkingRoot 'requirements-build.txt'); if ($LASTEXITCODE -ne 0) { throw 'No pude instalar PyInstaller.' } } @($VenvPython, $Root)
+}
 
 Write-Step 'Descargando el modelo Vosk (detección de activación y respaldo)'
 $VoskName = 'vosk-model-small-es-0.42'
 $VoskDir = Join-Path $Root $VoskName
 $VoskZip = Join-Path $Root "downloads\$VoskName.zip"
-if (-not (Test-Path (Join-Path $VoskDir 'am'))) {
+if (-not (Test-Path (Join-Path $VoskDir 'am\final.mdl'))) {
     Invoke-Download "https://alphacephei.com/vosk/models/$VoskName.zip" $VoskZip
     Invoke-WithSpinner 'Extrayendo el modelo Vosk' { param($ArchivePath, $DestinationPath) Expand-Archive -Path $ArchivePath -DestinationPath $DestinationPath -Force } @($VoskZip, $Root)
+    if (-not (Test-Path (Join-Path $VoskDir 'am\final.mdl'))) { throw 'El archivo descargado no contiene un modelo Vosk completo.' }
 }
 
 if (-not $NoVoice) {
@@ -224,23 +350,86 @@ ANTHROPIC_API_KEY=
 if (-not $SkipApiKey) {
     $Current = Get-Content $EnvFile -Raw
     if ($Current -notmatch '(?m)^ANTHROPIC_API_KEY=.+') {
-        $Secure = Read-Host 'Pega tu clave ANTHROPIC_API_KEY (Enter para configurarla después)' -AsSecureString
-        if ($Secure.Length -gt 0) {
-            $Ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
-            try { $ApiKey = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($Ptr) }
-            finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($Ptr) }
+        if ($env:ANTHROPIC_API_KEY) {
+            $ApiKey = $env:ANTHROPIC_API_KEY
             $Lines = @(Get-Content $EnvFile | ForEach-Object { if ($_ -match '^ANTHROPIC_API_KEY=') { "ANTHROPIC_API_KEY=$ApiKey" } else { $_ } })
             Set-Content -Encoding UTF8 -Path $EnvFile -Value $Lines
+        } else {
+            $Secure = Read-Host 'Pega tu clave ANTHROPIC_API_KEY (Enter para configurarla después)' -AsSecureString
+            if ($Secure.Length -gt 0) {
+                $Ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
+                try { $ApiKey = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($Ptr) }
+                finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($Ptr) }
+                $Lines = @(Get-Content $EnvFile | ForEach-Object { if ($_ -match '^ANTHROPIC_API_KEY=') { "ANTHROPIC_API_KEY=$ApiKey" } else { $_ } })
+                Set-Content -Encoding UTF8 -Path $EnvFile -Value $Lines
+            }
         }
     }
 }
 
+if ($PerformanceTest) {
+    Write-Step 'Midiendo rendimiento de Whisper en este equipo'
+    & $VenvPython (Join-Path $Root 'sintia_benchmark.py') --model $WhisperPath --env-file $EnvFile
+    if ($LASTEXITCODE -ne 0) { throw 'La prueba de rendimiento falló; revisa el modelo y los recursos disponibles.' }
+    & icacls $EnvFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'No pude restaurar los permisos privados del archivo de configuración.' }
+}
+
+$CompiledExecutable = ''
+if ($CompileRequested) {
+    Write-Step 'Compilando e instalando Sintia para Windows'
+    & $VenvPython (Join-Path $Root 'setup_compile.py') --platform windows
+    if ($LASTEXITCODE -ne 0) { throw 'Falló la compilación o instalación de Sintia.' }
+    $LocalAppData = [Environment]::GetFolderPath('LocalApplicationData')
+    $CompiledExecutable = Join-Path (Join-Path $LocalAppData 'Programs\Sintia') 'Sintia.exe'
+    if (-not (Test-Path $CompiledExecutable)) { throw "No encuentro el ejecutable compilado: $CompiledExecutable" }
+}
+
 Write-Progress -Activity 'Instalando Sintia' -Completed
 Write-Step 'Comprobación final'
-Invoke-WithSpinner 'Ejecutando diagnóstico de Sintia' { param($PythonExe, $WorkingRoot) & $PythonExe (Join-Path $WorkingRoot 'sintia.py') --doctor; if ($LASTEXITCODE -ne 0) { throw 'El diagnóstico encontró elementos por revisar.' } } @($VenvPython, $Root)
+try {
+    Invoke-WithSpinner 'Ejecutando diagnóstico de Sintia' {
+        param($PythonExe, $WorkingRoot)
+        & $PythonExe (Join-Path $WorkingRoot 'sintia.py') --doctor
+        if ($LASTEXITCODE -ne 0) { throw 'El diagnóstico encontró elementos por revisar.' }
+    } @($VenvPython, $Root)
+} catch {
+    Write-Warning 'El diagnóstico encontró problemas. Revisa los mensajes anteriores y ejecuta .\.venv\Scripts\python.exe .\sintia.py --doctor cuando los hayas corregido.'
+}
 if ($ModelSelected -and $WhisperFile) {
     Write-Host "Whisper integrado y seleccionado: $WhisperPath" -ForegroundColor Green
+    if ($PcProfile -and -not $PerformanceTest) { Write-Host 'Perfil PC activo: Large-v3 Turbo; Vosk ligero conserva la escucha continua.' -ForegroundColor Gray }
+    if ($PerformanceTest) { Write-Host 'Perfil PC optimizado con la prueba de rendimiento.' -ForegroundColor Gray }
 } elseif ($ModelSelected) {
     Write-Host 'Motor seleccionado: Vosk' -ForegroundColor Green
 }
-Write-Host "`nInstalación terminada. Para abrir Sintia:`n  .\.venv\Scripts\python.exe .\sintia.py" -ForegroundColor Green
+Write-Step 'Creando acceso directo en el menú Inicio'
+try {
+    $StartMenu = [Environment]::GetFolderPath('Programs')
+    New-Item -ItemType Directory -Force -Path $StartMenu | Out-Null
+    $ShortcutPath = Join-Path $StartMenu 'Sintia.lnk'
+    $Shell = New-Object -ComObject WScript.Shell
+    $Shortcut = $Shell.CreateShortcut($ShortcutPath)
+    if ($CompiledExecutable) {
+        $Shortcut.TargetPath = $CompiledExecutable
+        $Shortcut.Arguments = ''
+        $Shortcut.WorkingDirectory = Split-Path -Parent $CompiledExecutable
+        $Shortcut.IconLocation = "$CompiledExecutable,0"
+    } else {
+        $ShortcutPython = Join-Path $Root '.venv\Scripts\pythonw.exe'
+        if (-not (Test-Path $ShortcutPython)) { $ShortcutPython = $VenvPython }
+        $Shortcut.TargetPath = $ShortcutPython
+        $Shortcut.Arguments = '"' + (Join-Path $Root 'sintia.py') + '"'
+        $Shortcut.WorkingDirectory = $Root
+        $Shortcut.IconLocation = "$ShortcutPython,0"
+    }
+    $Shortcut.Save()
+    Write-Host "Acceso directo creado: $ShortcutPath" -ForegroundColor Green
+} catch {
+    Write-Warning "No pude crear el acceso directo: $($_.Exception.Message)"
+}
+if ($CompiledExecutable) {
+    Write-Host "`nInstalación terminada. Ejecuta Sintia desde el menú Inicio o:`n  $CompiledExecutable" -ForegroundColor Green
+} else {
+    Write-Host "`nInstalación terminada. Para abrir Sintia:`n  .\.venv\Scripts\python.exe .\sintia.py" -ForegroundColor Green
+}

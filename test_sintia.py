@@ -3,14 +3,26 @@ import queue
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
-SOURCE = Path(__file__).resolve().parents[1] / "sintia.py"
+from sintia_smart_home import LightDevice
+from sintia_settings_ui import HomeAssistantSettingsWindow
+from sintia_esp32 import Esp32Device
+
+SOURCE = Path(__file__).resolve().with_name("sintia.py")
 SPEC = importlib.util.spec_from_file_location("sintia", SOURCE)
 sintia = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(sintia)
 
 
 class TextHandlingTests(unittest.TestCase):
+    def test_system_prompt_contains_tecno_academy_information(self):
+        self.assertIn(
+            "La Tecno Academia es un espacio de formación creado por el SENA.",
+            sintia.system_prompt(),
+        )
+
     def test_sentence_chunker_splits_complete_sentences(self):
         chunker = sintia.SentenceChunker()
         result = chunker.feed("Hola Danny, me alegra verte. ¿Cómo te encuentras hoy? ")
@@ -28,6 +40,256 @@ class TextHandlingTests(unittest.TestCase):
         self.assertTrue(not trimmed or trimmed[0]["role"] == "user")
 
 
+class OrbViewInteractionTests(unittest.TestCase):
+    def test_settings_icon_opens_settings(self):
+        view = sintia.OrbView.__new__(sintia.OrbView)
+        opened = []
+        view.on_settings = lambda: opened.append(True)
+
+        self.assertEqual(view._settings_clicked(None), "break")
+        self.assertEqual(opened, [True])
+
+    def test_idle_prompt_click_opens_text_entry_only_when_ready(self):
+        view = sintia.OrbView.__new__(sintia.OrbView)
+        view.state_provider = lambda: ("idle", sintia.IDLE_MSG, 0.0, True)
+        view.idle_message = sintia.IDLE_MSG
+        opened = []
+        view._show_text_entry = lambda: opened.append(True)
+
+        self.assertEqual(view._prompt_clicked(None), "break")
+        self.assertEqual(opened, [True])
+
+        view.state_provider = lambda: ("idle", sintia.IDLE_MSG, 0.0, False)
+        self.assertIsNone(view._prompt_clicked(None))
+        self.assertEqual(opened, [True])
+
+    def test_text_submission_hides_entry_and_delivers_message(self):
+        class FakeEntry:
+            def get(self):
+                return "  hola Sintia  "
+
+        class FakeCanvas:
+            def __init__(self):
+                self.states = []
+
+            def itemconfigure(self, item, state):
+                self.states.append((item, state))
+
+        view = sintia.OrbView.__new__(sintia.OrbView)
+        view.entry = FakeEntry()
+        view.entry_window = "entry"
+        view.text_item = "status"
+        view.canvas = FakeCanvas()
+        view._editing = True
+        submitted = []
+        view.on_text = submitted.append
+
+        self.assertEqual(view._submit_text(), "break")
+        self.assertEqual(submitted, ["hola Sintia"])
+        self.assertEqual(view.canvas.states, [("entry", "hidden"), ("status", "normal")])
+
+
+class SettingsScrollTests(unittest.TestCase):
+    def test_mousewheel_scrolls_settings_page(self):
+        class FakeCanvas:
+            def __init__(self):
+                self.scrolls = []
+
+            def yview_scroll(self, steps, units):
+                self.scrolls.append((steps, units))
+
+        window = HomeAssistantSettingsWindow.__new__(HomeAssistantSettingsWindow)
+        window.page_canvas = FakeCanvas()
+
+        result = window._scroll_page(SimpleNamespace(widget=object(), delta=120, num=0))
+
+        self.assertEqual(result, "break")
+        self.assertEqual(window.page_canvas.scrolls, [(-1, "units")])
+
+    def test_linux_wheel_buttons_scroll_settings_page(self):
+        class FakeCanvas:
+            def __init__(self):
+                self.scrolls = []
+
+            def yview_scroll(self, steps, units):
+                self.scrolls.append((steps, units))
+
+        window = HomeAssistantSettingsWindow.__new__(HomeAssistantSettingsWindow)
+        window.page_canvas = FakeCanvas()
+
+        window._scroll_page(SimpleNamespace(widget=object(), delta=0, num=5))
+
+        self.assertEqual(window.page_canvas.scrolls, [(1, "units")])
+
+
+class Esp32CommandTests(unittest.TestCase):
+    def test_local_commands_match_number_words_and_do_not_conflict_with_lights(self):
+        devices = (
+            Esp32Device("riego1", "Riego 1"),
+            Esp32Device("riego2", "Riego 2"),
+        )
+
+        command = sintia.parse_esp32_command("prende el riego uno", devices)
+        self.assertEqual(command.action, "turn_on")
+        self.assertEqual(command.device.device_id, "riego1")
+
+        command = sintia.parse_esp32_command("apaga el riego", devices)
+        self.assertIn("Riego 1", command.response)
+        self.assertIsNone(sintia.parse_esp32_command("prende la luz de la cocina", devices))
+
+    def test_esp32_command_controls_device_without_calling_claude(self):
+        class FakeEsp32:
+            devices = (Esp32Device("riego1", "Riego principal"),)
+
+            def __init__(self):
+                self.actions = []
+
+            def control_device(self, device_id, action):
+                self.actions.append((device_id, action))
+
+        class FakeHomeAssistant:
+            devices = ()
+
+        class FakeVoice:
+            def wait(self):
+                pass
+
+        app = sintia.SintiaApp.__new__(sintia.SintiaApp)
+        app.esp32 = FakeEsp32()
+        app.smart_home = FakeHomeAssistant()
+        app.cancel = threading.Event()
+        app.voice = FakeVoice()
+        app.history = []
+        app.level = 0.0
+        app.busy = True
+        app.reset_rec = False
+        app.awake_until = 0.0
+        app.deaf_until = 0.0
+        app.say_fixed = lambda _text: None
+        app.set_state = lambda _mode, _status=None: None
+        app.stream_answer = lambda _text: self.fail("Una orden local no debe enviarse a Claude")
+
+        app.run_turn("activa riego uno")
+
+        self.assertEqual(app.esp32.actions, [("riego1", "turn_on")])
+        self.assertFalse(app.busy)
+
+
+class DeviceCommandTests(unittest.TestCase):
+    def test_boot_completes_without_anthropic_or_api_key(self):
+        class FakeVoice:
+            def __init__(self, *_args, **_kwargs):
+                self.say = lambda _text: None
+
+        app = sintia.SintiaApp.__new__(sintia.SintiaApp)
+        app.booting = True
+        app.ready = False
+        app.shutdown_event = threading.Event()
+        app.cancel = threading.Event()
+        app.history = []
+        app.voice = None
+        app.claude = None
+        app.conversation = None
+        app.audio_loop_calls = 0
+        app.audio_loop = lambda: setattr(app, "audio_loop_calls", app.audio_loop_calls + 1)
+
+        with (
+            patch.dict(sintia.os.environ, {"ANTHROPIC_API_KEY": ""}),
+            patch.object(sintia, "anthropic", None),
+            patch.object(sintia, "make_client", side_effect=AssertionError("Claude no debe inicializarse")),
+            patch.object(sintia, "Voice", FakeVoice),
+            patch.object(sintia, "Model", side_effect=lambda _path: object()),
+            patch.object(sintia, "SetLogLevel", lambda _level: None),
+            patch.object(sintia, "WHISPER_MODEL_PATH", None),
+        ):
+            app.boot()
+
+        self.assertTrue(app.ready)
+        self.assertFalse(app.booting)
+        self.assertIsNone(app.conversation)
+        self.assertEqual(app.audio_loop_calls, 1)
+
+    def test_light_command_controls_selected_device_without_calling_claude(self):
+        class FakeSmartHome:
+            devices = (LightDevice("light.cocina", "Cocina"),)
+
+            def __init__(self):
+                self.actions = []
+
+            def control_light(self, entity_id, action):
+                self.actions.append((entity_id, action))
+
+        class FakeVoice:
+            def wait(self):
+                pass
+
+        app = sintia.SintiaApp.__new__(sintia.SintiaApp)
+        app.smart_home = FakeSmartHome()
+        app.esp32 = type("FakeEsp32", (), {"devices": ()})()
+        app.cancel = threading.Event()
+        app.voice = FakeVoice()
+        app.history = []
+        app.level = 0.0
+        app.busy = True
+        app.reset_rec = False
+        app.awake_until = 0.0
+        app.deaf_until = 0.0
+        spoken = []
+        states = []
+        app.say_fixed = spoken.append
+        app.set_state = lambda mode, status=None: states.append((mode, status))
+        app.stream_answer = lambda _text: self.fail("A light command must not be sent to Claude")
+
+        with patch.dict(sintia.os.environ, {"ANTHROPIC_API_KEY": ""}):
+            app.run_turn("prende la luz de la cocina")
+
+        self.assertEqual(app.smart_home.actions, [("light.cocina", "turn_on")])
+        self.assertEqual(spoken, ["Listo, encendí Cocina."])
+        self.assertFalse(app.busy)
+
+    def test_general_question_requests_api_key_without_blocking_local_features(self):
+        class FakeSmartHome:
+            devices = ()
+
+        class FakeVoice:
+            def wait(self):
+                pass
+
+        app = sintia.SintiaApp.__new__(sintia.SintiaApp)
+        app.smart_home = FakeSmartHome()
+        app.esp32 = type("FakeEsp32", (), {"devices": ()})()
+        app.cancel = threading.Event()
+        app.voice = FakeVoice()
+        app.history = []
+        app.level = 0.0
+        app.busy = True
+        app.reset_rec = False
+        app.awake_until = 0.0
+        app.deaf_until = 0.0
+        app.retry_text = None
+        app.want_key = False
+        app.set_state = lambda _mode, _status=None: None
+        app.say_fixed = lambda _text: self.fail("No debe intentar responder sin clave")
+        app.stream_answer = lambda _text: self.fail("No debe llamar a Claude sin clave")
+
+        with patch.dict(sintia.os.environ, {"ANTHROPIC_API_KEY": ""}):
+            app.run_turn("Cuéntame algo")
+
+        self.assertEqual(app.retry_text, "Cuéntame algo")
+        self.assertEqual(app.want_key, "missing")
+        self.assertFalse(app.busy)
+
+    def test_click_starts_listening_even_without_api_key(self):
+        app = sintia.SintiaApp.__new__(sintia.SintiaApp)
+        app.ready = True
+        app.busy = False
+        app.tap = threading.Event()
+
+        app.on_click()
+
+        self.assertTrue(app.tap.is_set())
+
+
 class VoiceQueueTests(unittest.TestCase):
     def test_voice_queues_have_hard_limits(self):
         voice = sintia.Voice.__new__(sintia.Voice)
@@ -43,6 +305,7 @@ class VoiceQueueTests(unittest.TestCase):
         voice._text_q = queue.Queue(maxsize=6)
         voice._pcm_q = queue.Queue(maxsize=2)
         voice._cond = threading.Condition()
+        voice._stream_lock = threading.Lock()
         voice._pending = 3
         voice._stream = None
         voice._close_stream = lambda abort=False: None
@@ -54,8 +317,91 @@ class VoiceQueueTests(unittest.TestCase):
         self.assertTrue(voice._text_q.empty())
         self.assertTrue(voice._pcm_q.empty())
 
+    def test_stream_close_waits_for_active_write(self):
+        class LockWithCloseSignal:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.close_started = threading.Event()
+
+            def __enter__(self):
+                if threading.current_thread().name == "close-audio":
+                    self.close_started.set()
+                self.lock.acquire()
+                return self
+
+            def __exit__(self, *_args):
+                self.lock.release()
+
+        class FakeStream:
+            def __init__(self):
+                self.writing = threading.Event()
+                self.allow_write = threading.Event()
+                self.closed = False
+
+            def write(self, _block):
+                self.writing.set()
+                self.allow_write.wait(timeout=1)
+                if self.closed:
+                    raise AssertionError("stream closed during write")
+
+            def abort(self):
+                self.closed = True
+
+            def stop(self):
+                self.closed = True
+
+            def close(self):
+                self.closed = True
+
+        voice = sintia.Voice.__new__(sintia.Voice)
+        stream = FakeStream()
+        lock = LockWithCloseSignal()
+        voice._stream_lock = lock
+        voice._stream = None
+        voice._stream_rate = None
+        voice._no_sd = False
+        voice._good_dev = -2
+        voice.cancel = threading.Event()
+        voice.on_level = lambda _value: None
+        voice._open_stream = lambda _rate: stream
+        voice._subtitle_at = lambda _pieces, _frac: None
+        errors = []
+
+        def play():
+            try:
+                voice._play(b"\x00\x00", 16000, ["hola"])
+            except Exception as ex:
+                errors.append(ex)
+
+        player = threading.Thread(target=play)
+        player.start()
+        self.assertTrue(stream.writing.wait(timeout=1))
+
+        close_done = threading.Event()
+
+        def close():
+            voice._close_stream(abort=True)
+            close_done.set()
+
+        closer = threading.Thread(target=close, name="close-audio")
+        closer.start()
+        self.assertTrue(lock.close_started.wait(timeout=1))
+        self.assertFalse(close_done.is_set())
+        stream.allow_write.set()
+        player.join(timeout=1)
+        closer.join(timeout=1)
+        self.assertFalse(player.is_alive())
+        self.assertFalse(closer.is_alive())
+        self.assertFalse(errors)
+        self.assertTrue(stream.closed)
+
 
 class WhisperAudioTests(unittest.TestCase):
+    def test_whisper_gpu_setting_is_only_forced_when_configured(self):
+        self.assertIsNone(sintia._whisper_context_params(None))
+        self.assertEqual(sintia._whisper_context_params(False), {"use_gpu": False})
+        self.assertEqual(sintia._whisper_context_params(True), {"use_gpu": True})
+
     def test_whisper_audio_is_float32_and_resampled_to_16khz(self):
         if sintia.np is None:
             self.skipTest("NumPy no está instalado en el entorno de pruebas")

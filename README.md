@@ -6,7 +6,7 @@ Asistente de voz de escritorio con Vosk, Whisper.cpp opcional, Piper y Claude.
 
 - Python 3.10 o superior.
 - Micrófono y salida de audio funcionales.
-- Una clave de API de Anthropic para generar respuestas.
+- Una clave de API de Anthropic solo si quieres respuestas generales con Claude.
 - Conexión a Internet durante la instalación para descargar dependencias y modelos.
 
 ## Instalación en Linux
@@ -15,10 +15,14 @@ En Debian/Ubuntu, Fedora, Arch Linux y openSUSE:
 
 ```bash
 chmod +x setup.sh
-./setup.sh
+./setup.sh             # instalación estándar
+# En una PC de escritorio, puedes usar en su lugar:
+./setup.sh --pc
 ```
 
 El instalador crea `venv/`, instala las dependencias, descarga el modelo español de Vosk y la voz Piper, y crea la configuración local. Si seleccionas Whisper, también descarga el modelo elegido y lo activa en Sintia. En distribuciones no reconocidas, instala Python, Tk, PortAudio y espeak-ng manualmente antes de ejecutar el script.
+
+Por defecto, `setup.sh` abre una interfaz gráfica con el componente actual, un indicador circular y el progreso de descarga en MB. El botón **Cancelar instalación** detiene el proceso; luego puedes usar **Borrar contenido descargado** para quitar modelos, la voz Piper predeterminada y el ZIP de Vosk. Esa limpieza conserva la configuración, el historial y el entorno de Python. Si Tkinter falta, el instalador intenta instalarlo con el gestor del sistema; también puedes ejecutar `./setup.sh --no-gui` para usar la terminal.
 
 Para instalar o cambiar el modelo de reconocimiento:
 
@@ -26,11 +30,27 @@ Para instalar o cambiar el modelo de reconocimiento:
 ./setup.sh --model tiny       # instalar y activar Tiny Q5_1
 ./setup.sh --regenerate base  # cambiar a Base Q5_1
 ./setup.sh --regenerate small # probar Small Q5_1
+./setup.sh --pc               # perfil PC: Large-v3 Turbo Q5_0
+./setup.sh --pc -p            # calibrar el perfil con una prueba de rendimiento
+./setup.sh --compile          # además, compilar e instalar Sintia en esta distro
+./setup.sh --compile-linux --pc -p
 ./setup.sh --model vosk       # desactivar Whisper y usar Vosk
 ./setup.sh --list-models      # ver opciones y modelos descargados
 ```
 
 `--modelo` y `--regenerar-modelo` son alias en español. `--regenerate` está pensado para las siguientes pruebas: solo descarga/activa el modelo y actualiza la configuración, sin reinstalar dependencias ni volver a descargar Vosk. Reutiliza el archivo si ya está descargado. Primero realiza la instalación normal con `--model` (o sin argumentos). Para una Raspberry Pi 4 de 2 GB empieza por `tiny`; en una de 8 GB puedes probar `base`. `small` es experimental y puede tardar mucho por la CPU de la Pi.
+
+`--pc` es una instalación completa con el perfil de escritorio: instala dependencias, descarga Vosk y activa Whisper Large-v3 Turbo cuantizado Q5_0 (unos 550 MB), configurando hasta 4 hilos para mejorar la transcripción. Puede consumir bastante CPU y memoria; en equipos modestos usa `--model small` o `--model base`. Vosk se mantiene ligero para la escucha continua y la palabra de activación, y sirve de respaldo.
+
+Añade `-p` (`./setup.sh --pc -p`) para ejecutar una calibración al terminar la instalación. Sintia revisa el sistema operativo, CPU, RAM y GPU; luego carga el mismo modelo y prueba el mismo audio sintético local con distintos números de hilos en CPU y, si el motor lo admite, en GPU. Mide tiempo, uso de CPU, memoria del proceso, RAM disponible y VRAM NVIDIA cuando `nvidia-smi` está instalado. El porcentaje de CPU puede superar 100% si se usan varios núcleos. Guarda los hilos y el backend más rápidos en la configuración local; reinicia Sintia para aplicarlos. Es una prueba de velocidad, no de precisión de reconocimiento. No descarga audio de prueba ni llena deliberadamente la RAM o VRAM.
+
+La rueda normal de `pywhispercpp` instalada desde PyPI es CPU-only. Por eso, la prueba detectará una GPU pero solo podrá medirla si el motor instalado fue compilado con un backend compatible (CUDA, Vulkan, Metal, HIP o SYCL); si no, lo indicará y ajustará la CPU sin afirmar que está usando GPU. No instala controladores ni compila motores GPU automáticamente.
+
+`--compile` y `--compile-linux` empaquetan e instalan Sintia para la distribución Linux detectada en el equipo actual. Se pueden combinar con `--pc -p`. La instalación es solo para tu usuario (`~/.local/opt/sintia`) y el menú de aplicaciones se actualiza para abrir el ejecutable. PyInstaller y los recursos de Vosk, Piper disponibles y el Whisper seleccionado se incluyen cuando corresponde. No requiere permisos de administrador para instalar Sintia. No es un paquete `.deb`/`.rpm` ni una compilación cruzada: para Windows debes compilar desde Windows, y una compilación Linux está destinada a esta distribución y sus bibliotecas del sistema. Con `--offline`, asegúrate de haber guardado también las dependencias opcionales de compilación en `wheels` usando `--cache-wheels`.
+
+El modelo Whisper queda incluido en el paquete como una copia del modelo seleccionado al compilar. Si luego cambias el modelo y quieres que la app instalada siga siendo independiente de la carpeta del proyecto, vuelve a compilar, por ejemplo `./setup.sh --compile-linux --model base`.
+
+Los instaladores descargan Whisper desde una revisión fijada y verifican sus sumas SHA-256 oficiales; si un archivo no coincide, lo vuelven a descargar (o abortan si no hay conexión) y no lo activan hasta validarlo. También comprueban que Vosk se haya extraído con su archivo principal.
 
 Vosk sigue funcionando en segundo plano para detectar la palabra de activación y mantener el mecanismo de escucha/interrupción. Whisper.cpp procesa la frase completa al terminar de hablar. Si Whisper no carga o falla durante una transcripción, Sintia vuelve a utilizar el texto de Vosk. La primera carga de Whisper consume memoria adicional y la transcripción puede tardar varios segundos, según el modelo y la Raspberry Pi.
 
@@ -44,26 +64,41 @@ Para iniciar:
 
 Instala Python 3.10+ desde [python.org](https://www.python.org/downloads/) y marca **Add Python to PATH**. Asegúrate de incluir Tcl/Tk en el instalador de Python.
 
-Abre PowerShell en la carpeta de Sintia y ejecuta:
+Abre PowerShell en la carpeta de Sintia. Para instalar el perfil de PC:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
-.\setup.ps1
+.\setup.ps1 --pc
 ```
 
-Para seleccionar o cambiar el reconocimiento, usa los mismos argumentos:
+El instalador abre la misma interfaz gráfica de progreso, permite cancelar y limpiar las descargas indicadas arriba, y al terminar ofrece **Ejecutar Sintia**. También crea un acceso directo de Sintia en el menú Inicio de Windows. Usa `.\setup.ps1 --no-gui` para instalar desde la terminal. Python debe incluir Tcl/Tk para mostrar la interfaz.
+
+Para que además mida tu equipo y seleccione la configuración más rápida, ejecuta `.\setup.ps1 --pc -p` en lugar del comando anterior. Si todavía no quieres configurar la clave de Anthropic, puedes agregar `--skip-api-key`, por ejemplo `.\setup.ps1 --pc -p --skip-api-key`. Para una instalación estándar, ejecuta `.\setup.ps1` sin `--pc`.
+
+Para compilar e instalar la aplicación nativa para Windows, ejecuta `.\setup.ps1 --compile` o `.\setup.ps1 --compile-windows`. También puedes combinarlo con el perfil PC, por ejemplo `.\setup.ps1 --compile-windows --pc -p`. El ejecutable y su acceso directo quedan para tu usuario en `%LOCALAPPDATA%\Programs\Sintia` y el menú Inicio. La compilación no es cruzada: `setup.ps1` no genera ejecutables Linux.
+
+El modelo Whisper queda incluido en el paquete como una copia del modelo seleccionado al compilar. Si luego cambias el modelo y quieres que la app instalada siga siendo independiente de la carpeta del proyecto, vuelve a compilar, por ejemplo `.\setup.ps1 --compile-windows --model base`.
+
+Después de instalar, puedes cambiar el modelo:
 
 ```powershell
-.\setup.ps1 --model tiny
 .\setup.ps1 --regenerate base
 .\setup.ps1 --model vosk
 .\setup.ps1 --list-models
 ```
 
-Para iniciar:
+`--pc` instala Sintia completa, no solo el modelo. Al terminar, inicia la app con:
 
 ```powershell
 .\.venv\Scripts\python.exe .\sintia.py
+```
+
+La prueba `-p` mide el modelo Large-v3 Turbo con muestras sintéticas locales idénticas, compara varios números de hilos y, si la compilación de Whisper ofrece un backend GPU compatible, también la ejecución en GPU. Mide tiempo, uso de CPU, RAM del proceso y RAM disponible; mide uso de VRAM NVIDIA si `nvidia-smi` está instalado. El porcentaje de CPU puede superar 100% si se usan varios núcleos. Guarda `SINTIA_ASR_THREADS` y `SINTIA_ASR_USE_GPU` en `%APPDATA%\Sintia\env`. Es una prueba de velocidad, no de precisión de reconocimiento, y puede tardar varios minutos. La instalación habitual de `pywhispercpp` es CPU-only, así que en ese caso el instalador calibrará CPU y explicará que la GPU no se pudo medir ni seleccionar. No cambia controladores ni compila un backend GPU.
+
+Para comprobar la instalación sin iniciar la interfaz:
+
+```powershell
+.\.venv\Scripts\python.exe .\sintia.py --doctor
 ```
 
 ## Configuración
@@ -86,6 +121,61 @@ Variables opcionales:
 - `SINTIA_WHISPER_MODEL`: ruta al modelo Whisper.cpp seleccionado por el instalador.
 - `SINTIA_ASR_THREADS`: hilos de CPU para Whisper (por defecto 2; en Raspberry Pi conviene mantenerlo bajo).
 - `SINTIA_REMEMBER=0`: desactiva el historial persistente.
+
+## Control de luces con Home Assistant
+
+Esta integración es opcional y no requiere instalar paquetes adicionales. Necesitas Home Assistant funcionando y las luces visibles allí como entidades `light.*`. Tener un dispositivo agregado a Google Home no lo conecta automáticamente con Home Assistant ni con Sintia: si quieres usar esta integración, primero debe estar disponible en Home Assistant.
+
+1. En Home Assistant, crea un token desde tu perfil: **Seguridad → Tokens de acceso de larga duración**. Cópialo y guárdalo de forma privada; no lo publiques ni lo envíes a nadie.
+2. Inicia Sintia y abre **Ajustes** con el engranaje de la esquina inferior derecha.
+3. En **Conexión con Home Assistant**, introduce la dirección y el token. Para una instalación local puedes usar `http://homeassistant.local:8123` o `http://` seguido de la IP privada y el puerto de Home Assistant. Para una dirección fuera de tu red local usa HTTPS.
+4. Pulsa **Conectar y buscar luces**, selecciona las entidades que quieres controlar, asígnales nombres fáciles de decir y agrégalas a la lista configurada.
+5. Prueba los botones **Encender** y **Apagar**. Después puedes decir, por ejemplo, «prende la luz de la sala» o «apaga la luz de la sala». Si no indicas cuál y hay varias, Sintia te pedirá el nombre.
+
+Sintia solo envía órdenes de encendido y apagado a las luces que agregaste; no ejecuta servicios arbitrarios de Home Assistant. La dirección, el token y las luces se guardan en los datos locales de Sintia, fuera del repositorio. Home Assistant es independiente del control local del ESP32 descrito abajo: puedes usar uno, el otro o ambos.
+
+El modo de pantalla completa se puede alternar con **F11** y salir con **Esc**.
+
+## Control local del ESP32
+
+El sketch [skech.ino](./skech.ino) incluye un servidor HTTP local para que Sintia controle cuatro salidas del ESP32, sin una API premium de Arduino. El computador y el ESP32 deben estar en la misma red local. Esta conexión directa no depende de Home Assistant ni de Google Home; el sketch conserva Arduino Cloud y Nextion.
+
+### Preparar y subir el sketch en Arduino IoT Cloud
+
+1. Abre el Thing existente en Arduino IoT Cloud y su sketch. Usa el archivo `skech.ino` de este proyecto como referencia para actualizar el archivo principal. Conserva el `thingProperties.h`, las variables del Thing y la configuración Wi‑Fi que Arduino Cloud ya generó; no reemplaces ni publiques tus archivos de secretos.
+2. Genera un token local en PowerShell:
+
+   ```powershell
+   python -c "import secrets; print(secrets.token_urlsafe(32))"
+   ```
+
+3. En el archivo privado `arduino_secrets.h` del Thing, agrega la definición siguiente con el resultado del comando. No uses literalmente el texto de ejemplo:
+
+   ```cpp
+   #define SECRET_SINTIA_LOCAL_TOKEN "PEGA_AQUI_EL_TOKEN_GENERADO"
+   ```
+
+   Debe tener al menos 32 caracteres. Usa exactamente el mismo token en Sintia. No lo pongas en `skech.ino`, el README, ni en un repositorio público.
+4. Compila y sube el sketch actualizado desde Arduino IoT Cloud. Abre el Monitor Serie a **9600 baudios**. Cuando el ESP32 se conecte al Wi‑Fi, copia la IP que aparece después de `Sintia LAN control ready at http://`. Si ves `Sintia LAN control disabled`, revisa que el token esté definido correctamente.
+5. En Sintia, abre **Ajustes → ESP32 en la red local**. Escribe `http://` seguido de la IP (por ejemplo, `http://192.168.1.50`), pega el mismo token y pulsa **Conectar y buscar**.
+6. Selecciona una salida disponible, escribe el nombre que quieras usar al hablar y pulsa **Agregar salida**. Repite para las salidas que autorices. Prueba con **Activar** y **Desactivar** y luego prueba una orden de voz, por ejemplo «activa el riego uno» o «desactiva la zona dos».
+
+### Salidas que reconoce el sketch
+
+El `.ino` limita el servidor a estas cuatro salidas; los controles locales llaman a las mismas funciones que actualizan la salida, la variable correspondiente de Arduino Cloud y el texto de estado de Nextion:
+
+| Identificador | Nombre inicial | GPIO controlado |
+| --- | --- | ---: |
+| `riego1` | Riego 1 | 22 |
+| `riego2` | Riego 2 | 23 |
+| `zone1` | Zona 1 | 33 |
+| `zone2` | Zona 2 | 32 |
+
+El contrato que usa Sintia en este sketch es `GET /api/sintia/devices` para descubrir las salidas y `POST /api/sintia/control` con `id` y `state=on` o `state=off` para controlarlas. Ambas rutas exigen el encabezado `Authorization: Bearer <token>`. No se exponen las salidas PWM de los pines 12 y 14 mediante esta API.
+
+El servidor se desactiva si el token no está definido o tiene menos de 32 caracteres. El token viaja por HTTP sin cifrado: úsalo solo en una red de confianza y nunca abras ni reenvíes el puerto 80 a Internet. Reserva la IP del ESP32 en el router para que no cambie. Comprueba qué equipo físico controla cada GPIO antes de habilitarlo. La IP, el token y las salidas elegidas se guardan localmente en `esp32_lan.json`, fuera del repositorio.
+
+El reconocimiento de voz y los controles locales funcionan sin una clave de Anthropic; la clave solo se solicita al hacer una pregunta general.
 
 ## Interrupciones por voz
 
