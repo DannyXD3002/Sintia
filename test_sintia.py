@@ -1,5 +1,9 @@
 import importlib.util
+import logging
 import queue
+import subprocess
+import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -120,6 +124,63 @@ class SettingsScrollTests(unittest.TestCase):
         window._scroll_page(SimpleNamespace(widget=object(), delta=0, num=5))
 
         self.assertEqual(window.page_canvas.scrolls, [(1, "units")])
+
+
+class InstanceLockTests(unittest.TestCase):
+    def test_instance_lock_prevents_a_second_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock_path = Path(directory) / "sintia.lock"
+            lock_file = sintia.acquire_instance_lock(lock_path)
+            self.assertIsNotNone(lock_file)
+            try:
+                code = (
+                    "import sys; from pathlib import Path; "
+                    "from sintia import acquire_instance_lock; "
+                    "sys.exit(0 if acquire_instance_lock(Path(sys.argv[1])) is None else 1)"
+                )
+                result = subprocess.run(
+                    [sys.executable, "-c", code, str(lock_path)],
+                    cwd=str(SOURCE.parent),
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+            finally:
+                lock_file.close()
+
+
+class LoggingTests(unittest.TestCase):
+    def test_file_log_keeps_warnings_without_conversation_info(self):
+        root_logger = logging.getLogger()
+        original_handlers = root_logger.handlers[:]
+        original_level = root_logger.level
+        root_logger.handlers.clear()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                try:
+                    log_path = Path(directory) / "logs" / "sintia.log"
+                    with patch.object(sintia, "LOG_FILE", log_path):
+                        sintia.configure_logging()
+                        for handler in root_logger.handlers:
+                            if getattr(handler, "_sintia_console", False):
+                                handler.setLevel(logging.CRITICAL + 1)
+                        sintia.log.info("frase privada de prueba")
+                        sintia.log.warning("fallo de prueba")
+                        for handler in root_logger.handlers:
+                            handler.flush()
+
+                    contents = log_path.read_text(encoding="utf-8")
+                    self.assertIn("fallo de prueba", contents)
+                    self.assertNotIn("frase privada de prueba", contents)
+                finally:
+                    for handler in root_logger.handlers[:]:
+                        root_logger.removeHandler(handler)
+                        handler.close()
+        finally:
+            for handler in original_handlers:
+                root_logger.addHandler(handler)
+            root_logger.setLevel(original_level)
 
 
 class Esp32CommandTests(unittest.TestCase):
@@ -437,9 +498,12 @@ class WhisperAudioTests(unittest.TestCase):
         app = sintia.SintiaApp.__new__(sintia.SintiaApp)
         app.whisper = FakeWhisper()
         app._whisper_lock = threading.Lock()
+        app.mode = "listening"
+        app.status = sintia.LISTEN_MSG
         result = app.transcribe_with_whisper([b"\x01\x00" * 2000], 16000, "texto vosk")
         self.assertTrue(app.whisper.called)
         self.assertEqual(result, "transcripción mejorada")
+        self.assertEqual((app.mode, app.status), ("listening", sintia.LISTEN_MSG))
 
     def test_slow_whisper_returns_vosk_and_does_not_queue_another_transcription(self):
         started = threading.Event()
@@ -453,6 +517,7 @@ class WhisperAudioTests(unittest.TestCase):
                 self.calls += 1
                 self.assert_language = language
                 self.is_daemon = threading.current_thread().daemon
+                self.ui_state = (app.mode, app.status)
                 started.set()
                 release.wait(timeout=2)
                 return []
@@ -460,6 +525,8 @@ class WhisperAudioTests(unittest.TestCase):
         app = sintia.SintiaApp.__new__(sintia.SintiaApp)
         app.whisper = SlowWhisper()
         app._whisper_lock = threading.Lock()
+        app.mode = "listening"
+        app.status = sintia.LISTEN_MSG
         self.addCleanup(release.set)
 
         with patch.object(sintia, "WHISPER_TIMEOUT", 0.02):
@@ -476,6 +543,8 @@ class WhisperAudioTests(unittest.TestCase):
         self.assertEqual(app.whisper.calls, 1)
         self.assertEqual(app.whisper.assert_language, "es")
         self.assertTrue(app.whisper.is_daemon)
+        self.assertEqual(app.whisper.ui_state, ("thinking", sintia.TRANSCRIBE_MSG))
+        self.assertEqual((app.mode, app.status), ("listening", sintia.LISTEN_MSG))
 
 
 if __name__ == "__main__":

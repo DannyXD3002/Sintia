@@ -1,14 +1,17 @@
 import contextlib
 import io
+from types import SimpleNamespace
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import sintia_benchmark
 from sintia_benchmark import (
     benchmark_backend,
     choose_best_result,
     gpu_backend_names,
+    gpu_inventory,
     main,
     thread_candidates,
     update_env_file,
@@ -27,6 +30,42 @@ class BenchmarkConfigurationTests(unittest.TestCase):
             gpu_backend_names("CPU: AVX2 = 1 | GGML_CUDA = 1 | VULKAN = 1"),
             ["CUDA", "VULKAN"],
         )
+
+    def test_windows_gpu_inventory_uses_native_adapter_detection_first(self):
+        with (
+            patch.object(sintia_benchmark, "os", SimpleNamespace(name="nt")),
+            patch.object(sintia_benchmark.shutil, "which", return_value=None),
+            patch.object(
+                sintia_benchmark,
+                "_windows_gpu_inventory",
+                return_value=["Intel(R) HD Graphics 620"],
+            ),
+            patch.object(sintia_benchmark, "_run_output") as run_output,
+        ):
+            devices = gpu_inventory()
+
+        self.assertEqual(devices, ["Intel(R) HD Graphics 620"])
+        run_output.assert_not_called()
+
+    def test_windows_gpu_inventory_allows_cold_powershell_startup(self):
+        with (
+            patch.object(sintia_benchmark, "os", SimpleNamespace(name="nt")),
+            patch.object(
+                sintia_benchmark.shutil,
+                "which",
+                side_effect=lambda name: "powershell.exe" if name == "powershell.exe" else None,
+            ),
+            patch.object(sintia_benchmark, "_windows_gpu_inventory", return_value=[]),
+            patch.object(
+                sintia_benchmark,
+                "_run_output",
+                return_value='"Intel(R) HD Graphics 620"',
+            ) as run_output,
+        ):
+            devices = gpu_inventory()
+
+        self.assertEqual(devices, ["Intel(R) HD Graphics 620"])
+        self.assertEqual(run_output.call_args.kwargs["timeout"], 15.0)
 
     def test_best_result_uses_fastest_successful_configuration(self):
         results = [

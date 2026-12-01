@@ -44,7 +44,7 @@ Para instalar o cambiar el modelo de reconocimiento:
 
 Añade `-p` (`./setup.sh --pc -p`) para ejecutar una calibración al terminar la instalación. Sintia revisa el sistema operativo, CPU, RAM y GPU; luego carga el mismo modelo y prueba el mismo audio sintético local con distintos números de hilos en CPU y, si el motor lo admite, en GPU. Mide tiempo, uso de CPU, memoria del proceso, RAM disponible y VRAM NVIDIA cuando `nvidia-smi` está instalado. El porcentaje de CPU puede superar 100% si se usan varios núcleos. Guarda los hilos y el backend más rápidos en la configuración local; reinicia Sintia para aplicarlos. Es una prueba de velocidad, no de precisión de reconocimiento. No descarga audio de prueba ni llena deliberadamente la RAM o VRAM.
 
-La rueda normal de `pywhispercpp` instalada desde PyPI es CPU-only. Por eso, la prueba detectará una GPU pero solo podrá medirla si el motor instalado fue compilado con un backend compatible (CUDA, Vulkan, Metal, HIP o SYCL); si no, lo indicará y ajustará la CPU sin afirmar que está usando GPU. No instala controladores ni compila motores GPU automáticamente.
+`--doctor` y la prueba `-p` identifican los adaptadores gráficos de Windows directamente, y muestran por separado si el motor tiene aceleración disponible. La rueda normal de `pywhispercpp` instalada desde PyPI es CPU-only: detectará una tarjeta, pero solo podrá usarla si el motor fue compilado con un backend compatible (CUDA, Vulkan, Metal, HIP o SYCL). Si no, lo indicará y ajustará la CPU. No instala controladores ni compila motores GPU automáticamente.
 
 `--compile` y `--compile-linux` empaquetan e instalan Sintia para la distribución Linux detectada en el equipo actual. Se pueden combinar con `--pc -p`. La instalación es solo para tu usuario (`~/.local/opt/sintia`) y el menú de aplicaciones se actualiza para abrir el ejecutable. PyInstaller y los recursos de Vosk, Piper disponibles y el Whisper seleccionado se incluyen cuando corresponde. No requiere permisos de administrador para instalar Sintia. No es un paquete `.deb`/`.rpm` ni una compilación cruzada: para Windows debes compilar desde Windows, y una compilación Linux está destinada a esta distribución y sus bibliotecas del sistema. Con `--offline`, asegúrate de haber guardado también las dependencias opcionales de compilación en `wheels` usando `--cache-wheels`.
 
@@ -109,6 +109,7 @@ La clave `ANTHROPIC_API_KEY` se guarda fuera del repositorio:
 - Windows: `%APPDATA%\Sintia\env`
 
 El historial también se guarda en el directorio de datos del usuario, no dentro del repositorio.
+Los errores se registran en `sintia.log` dentro de `logs` en ese directorio de datos; se conservan como máximo tres archivos rotativos y no se guarda el historial de conversación. Sintia también evita abrir una segunda instancia y muestra el estado mientras carga o transcribe.
 
 Variables opcionales:
 

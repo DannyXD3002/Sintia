@@ -49,6 +49,7 @@ from sintia_smart_home import (
     parse_light_command,
 )
 from sintia_esp32 import Esp32Controller, Esp32Error, parse_esp32_command
+from sintia_benchmark import gpu_backend_names, gpu_inventory
 
 # Las dependencias se importan con cuidado: si alguna falta, la app (o --doctor)
 # explica qué hace falta en vez de morir con un traceback.
@@ -97,6 +98,7 @@ else:
     ENV_FILE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sintia" / "env"
     DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "sintia"
 HISTORY_FILE = DATA_DIR / "history.json"
+LOG_FILE = DATA_DIR / "logs" / "sintia.log"
 
 def load_env_file():
     """Carga las variables de ~/.config/sintia/env (sin pisar las del entorno)."""
@@ -224,6 +226,59 @@ WHISPER_TIMEOUT = max(1.0, min(_env_float("SINTIA_ASR_TIMEOUT", 4.0), 30.0))
 
 IDLE_MSG = "Di «Sintia» para hablarme"
 LISTEN_MSG = "Te escucho…"
+TRANSCRIBE_MSG = "Transcribiendo voz…"
+
+
+def acquire_instance_lock(lock_path: Path):
+    """Lock a file so a second app instance cannot load the voice models."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_file = lock_path.open("a+b")
+    try:
+        lock_file.seek(0, os.SEEK_END)
+        if lock_file.tell() == 0:
+            lock_file.write(b"\0")
+            lock_file.flush()
+        lock_file.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock_file.close()
+        return None
+    return lock_file
+
+
+def configure_logging():
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.DEBUG if DEBUG else logging.INFO)
+    if not any(getattr(handler, "_sintia_console", False) for handler in root_logger.handlers):
+        console = logging.StreamHandler()
+        console.setFormatter(logging.Formatter("%(message)s"))
+        console._sintia_console = True
+        root_logger.addHandler(console)
+    if any(getattr(handler, "_sintia_file", False) for handler in root_logger.handlers):
+        return
+    try:
+        from logging.handlers import RotatingFileHandler
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = RotatingFileHandler(
+            LOG_FILE,
+            maxBytes=1_000_000,
+            backupCount=2,
+            encoding="utf-8",
+        )
+    except OSError as ex:
+        log.warning("No pude habilitar el registro local %s: %s", LOG_FILE, ex)
+        return
+    file_handler.setLevel(logging.WARNING)
+    file_handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s [%(threadName)s] %(message)s")
+    )
+    file_handler._sintia_file = True
+    root_logger.addHandler(file_handler)
 
 
 # ---------------------------------------------------------------- Reconocimiento Whisper.cpp opcional
@@ -382,7 +437,7 @@ class SintiaApp:
                 log.error(p)
             self.status = problems[0] + "  (python sintia.py --doctor)"
         else:
-            self.status = "Cargando…" if os.environ.get("ANTHROPIC_API_KEY") else IDLE_MSG
+            self.status = "Cargando…"
             should_boot = True
 
         self.view = OrbView(
@@ -440,6 +495,7 @@ class SintiaApp:
     def boot(self):
         """Carga lo pesado fuera del hilo de la ventana, para que aparezca al instante."""
         try:
+            self.set_state("thinking", "Preparando voz…")
             self.claude = None
             if anthropic is not None and os.environ.get("ANTHROPIC_API_KEY"):
                 try:
@@ -460,6 +516,7 @@ class SintiaApp:
                     self.claude, CLAUDE_MODEL, self.history, self.cancel, self.voice.say, self.persist
                 )
             SetLogLevel(-1)
+            self.set_state("thinking", "Cargando reconocimiento de voz…")
             self.vosk = Model(str(VOSK_MODEL_DIR))
             if WHISPER_MODEL_PATH:
                 if not WHISPER_MODEL_PATH.is_file():
@@ -468,6 +525,7 @@ class SintiaApp:
                     log.warning("pywhispercpp/NumPy no está disponible (%s); seguiré con Vosk.", _WHISPER_ERROR or _NUMPY_ERROR)
                 else:
                     try:
+                        self.set_state("thinking", "Cargando Whisper…")
                         whisper_options = {
                             "n_threads": WHISPER_THREADS,
                             "print_progress": False,
@@ -590,25 +648,33 @@ class SintiaApp:
             daemon=True,
             name="whisper-transcribe",
         )
+        previous_mode, previous_status = self.mode, self.status
+        self.set_state("thinking", TRANSCRIBE_MSG)
         try:
             worker.start()
         except RuntimeError as ex:
             self._whisper_lock.release()
+            if self.mode == "thinking" and self.status == TRANSCRIBE_MSG:
+                self.set_state(previous_mode, previous_status)
             log.warning("Whisper no pudo iniciar una nueva tarea: %s", ex)
             return fallback.strip()
         future.add_done_callback(lambda _future: self._whisper_lock.release())
         try:
-            text = future.result(timeout=WHISPER_TIMEOUT)
-            return text or fallback.strip()
-        except concurrent.futures.TimeoutError:
-            log.warning(
-                "Whisper excedió %s s; uso la transcripción Vosk.",
-                WHISPER_TIMEOUT,
-            )
-            return fallback.strip()
-        except Exception as ex:  # noqa: BLE001
-            log.warning("Whisper falló; uso la transcripción Vosk: %s", ex)
-            return fallback.strip()
+            try:
+                text = future.result(timeout=WHISPER_TIMEOUT)
+                return text or fallback.strip()
+            except concurrent.futures.TimeoutError:
+                log.warning(
+                    "Whisper excedió %s s; uso la transcripción Vosk.",
+                    WHISPER_TIMEOUT,
+                )
+                return fallback.strip()
+            except Exception as ex:  # noqa: BLE001
+                log.warning("Whisper falló; uso la transcripción Vosk: %s", ex)
+                return fallback.strip()
+        finally:
+            if self.mode == "thinking" and self.status == TRANSCRIBE_MSG:
+                self.set_state(previous_mode, previous_status)
 
     # ------------------------------------------- Escucha permanente (hilo)
     def audio_loop(self):
@@ -996,6 +1062,27 @@ def run_doctor(ping: bool = False) -> int:
             else:
                 row("fail", "Salida de audio", "instala un reproductor ALSA/PulseAudio compatible")
 
+    gpu_devices = gpu_inventory()
+    if gpu_devices:
+        row("ok", "GPU detectada", ", ".join(gpu_devices))
+    else:
+        row("warn", "GPU", "el sistema no reportó ningún adaptador gráfico")
+    if WhisperCppModel is not None:
+        try:
+            import _pywhispercpp
+            gpu_backends = gpu_backend_names(str(_pywhispercpp.whisper_print_system_info()))
+        except (ImportError, OSError, RuntimeError) as ex:
+            row("warn", "Backend GPU de Whisper", f"no pude consultar el motor: {ex}")
+        else:
+            if gpu_backends:
+                row("ok", "Backend GPU de Whisper", ", ".join(gpu_backends))
+            else:
+                row(
+                    "warn",
+                    "Backend GPU de Whisper",
+                    "esta compilación de pywhispercpp es CPU-only; detecta la GPU, pero no puede usarla",
+                )
+
     # Reconocimiento de voz
     if Model is None:
         row("fail", "vosk", f"{_VOSK_ERROR} → ejecuta setup.sh o setup.ps1")
@@ -1076,23 +1163,61 @@ def run_doctor(ping: bool = False) -> int:
     return 1 if fails else 0
 
 
+def _report_tk_callback_exception(exc_type, exc_value, exc_tb):
+    log.error("Error en un evento de la interfaz", exc_info=(exc_type, exc_value, exc_tb))
+
+
 def main():
     ap = argparse.ArgumentParser(description="Sintia: asistente de voz con bolita.")
     ap.add_argument("--doctor", action="store_true", help="revisa qué falta instalar o configurar")
     ap.add_argument("--ping", action="store_true", help="como --doctor, y prueba la clave con una llamada mínima")
     args = ap.parse_args()
 
-    logging.basicConfig(level=logging.DEBUG if DEBUG else logging.INFO, format="%(message)s")
+    configure_logging()
     if args.doctor or args.ping:
         sys.exit(run_doctor(ping=args.ping))
 
     if tk is None:
         hint = "Reinstala Python incluyendo Tcl/Tk" if os.name == "nt" else "instala el paquete python3-tk de tu distribución"
         sys.exit(f"Falta tkinter ({_TK_ERROR}). {hint}.")
-    root = tk.Tk()
-    SintiaApp(root)
-    root.mainloop()
+    root = None
+    lock_file = None
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        lock_file = acquire_instance_lock(DATA_DIR / "sintia.lock")
+        if lock_file is None:
+            from tkinter import messagebox
+            messagebox.showinfo(
+                "Sintia ya está abierta",
+                "Ya hay una instancia de Sintia en ejecución. Usa la ventana existente.",
+                parent=root,
+            )
+            return 0
+        root.report_callback_exception = _report_tk_callback_exception
+        root.deiconify()
+        SintiaApp(root)
+        root.mainloop()
+        return 0
+    except Exception as ex:  # noqa: BLE001
+        log.exception("No pude iniciar Sintia")
+        if root is not None:
+            from tkinter import messagebox
+            messagebox.showerror(
+                "No se pudo iniciar Sintia",
+                f"{ex}\n\nRegistro de errores: {LOG_FILE}",
+                parent=root,
+            )
+        return 1
+    finally:
+        if lock_file is not None:
+            lock_file.close()
+        if root is not None:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

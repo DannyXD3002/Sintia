@@ -156,7 +156,46 @@ def _nvidia_memory_used() -> int | None:
     return sum(values) if values else None
 
 
-def _gpu_inventory() -> list[str]:
+def _windows_gpu_inventory() -> list[str]:
+    from ctypes import wintypes
+
+    class DisplayDevice(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("DeviceName", wintypes.WCHAR * 32),
+            ("DeviceString", wintypes.WCHAR * 128),
+            ("StateFlags", wintypes.DWORD),
+            ("DeviceID", wintypes.WCHAR * 128),
+            ("DeviceKey", wintypes.WCHAR * 128),
+        ]
+
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        enumerate_devices = user32.EnumDisplayDevicesW
+        enumerate_devices.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.POINTER(DisplayDevice),
+            wintypes.DWORD,
+        ]
+        enumerate_devices.restype = wintypes.BOOL
+    except (AttributeError, OSError):
+        return []
+
+    devices, seen = [], set()
+    for index in range(64):
+        device = DisplayDevice()
+        device.cb = ctypes.sizeof(device)
+        if not enumerate_devices(None, index, ctypes.byref(device), 0):
+            break
+        name = device.DeviceString.strip()
+        if name and name.casefold() not in seen:
+            seen.add(name.casefold())
+            devices.append(name)
+    return devices
+
+
+def gpu_inventory() -> list[str]:
     executable = shutil.which("nvidia-smi")
     if executable:
         output = _run_output(
@@ -170,6 +209,9 @@ def _gpu_inventory() -> list[str]:
             return [line.strip() for line in output.splitlines() if line.strip()]
 
     if os.name == "nt":
+        devices = _windows_gpu_inventory()
+        if devices:
+            return devices
         powershell = shutil.which("powershell.exe") or shutil.which("powershell")
         if powershell:
             output = _run_output(
@@ -180,7 +222,7 @@ def _gpu_inventory() -> list[str]:
                     "Get-CimInstance Win32_VideoController | "
                     "Select-Object -ExpandProperty Name | ConvertTo-Json -Compress",
                 ],
-                timeout=5.0,
+                timeout=15.0,
             )
             if output:
                 try:
@@ -394,7 +436,7 @@ def run_benchmark(model_path: Path, env_file: Path) -> int:
 
     total_ram, available_ram = _system_memory()
     cpu_count = os.cpu_count() or 1
-    gpu_devices = _gpu_inventory()
+    gpu_devices = gpu_inventory()
     system_info = str(_pywhispercpp.whisper_print_system_info())
     supported_backends = gpu_backend_names(system_info)
 
