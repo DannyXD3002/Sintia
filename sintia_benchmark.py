@@ -210,6 +210,7 @@ def _windows_gpu_inventory() -> list[str]:
 
 
 def gpu_inventory() -> list[str]:
+    devices = []
     executable = shutil.which("nvidia-smi")
     if executable:
         output = _run_output(
@@ -220,12 +221,14 @@ def gpu_inventory() -> list[str]:
             ]
         )
         if output:
-            return [line.strip() for line in output.splitlines() if line.strip()]
+            devices.extend(
+                line.split(",", 1)[0].strip()
+                for line in output.splitlines()
+                if line.strip()
+            )
 
     if os.name == "nt":
-        devices = _windows_gpu_inventory()
-        if devices:
-            return devices
+        devices.extend(_windows_gpu_inventory())
         powershell = shutil.which("powershell.exe") or shutil.which("powershell")
         if powershell:
             output = _run_output(
@@ -242,10 +245,25 @@ def gpu_inventory() -> list[str]:
                 try:
                     parsed = json.loads(output)
                     if isinstance(parsed, str):
-                        return [parsed]
-                    return parsed if isinstance(parsed, list) else []
+                        devices.append(parsed)
+                    elif isinstance(parsed, list):
+                        devices.extend(
+                            device for device in parsed if isinstance(device, str)
+                        )
                 except (ValueError, TypeError):
-                    return [line.strip() for line in output.splitlines() if line.strip()]
+                    devices.extend(
+                        line.strip() for line in output.splitlines() if line.strip()
+                    )
+
+    unique_devices = []
+    seen_devices = set()
+    for device in devices:
+        name = device.strip()
+        if name and name.casefold() not in seen_devices:
+            seen_devices.add(name.casefold())
+            unique_devices.append(name)
+    if unique_devices:
+        return unique_devices
 
     drm = Path("/sys/class/drm")
     vendors = {"0x10de": "NVIDIA", "0x1002": "AMD", "0x8086": "Intel"}

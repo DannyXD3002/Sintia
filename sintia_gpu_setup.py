@@ -41,7 +41,7 @@ def _installed_gpu_backends() -> list[str]:
 
         system_info = str(_pywhispercpp.whisper_print_system_info())
     except (ImportError, OSError, RuntimeError):
-        system_info = ""
+        return []
     return gpu_backend_names(system_info, module_dir)
 
 
@@ -354,6 +354,15 @@ def _build_environment(vulkan_sdk: Path | None = None) -> dict[str, str]:
     environment.pop("CMAKE_GENERATOR", None)
     environment["GGML_VULKAN"] = "1"
     environment["CMAKE_BUILD_PARALLEL_LEVEL"] = "2"
+    if sys.platform.startswith("linux"):
+        cmake_args = environment.get("CMAKE_ARGS", "").strip()
+        library_rpath_args = (
+            "-DCMAKE_INSTALL_RPATH=$ORIGIN "
+            "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON"
+        )
+        environment["CMAKE_ARGS"] = " ".join(
+            value for value in (cmake_args, library_rpath_args) if value
+        )
     if os.name == "nt":
         if vulkan_sdk is None:
             raise RuntimeError("No encontré la ruta del Vulkan SDK.")

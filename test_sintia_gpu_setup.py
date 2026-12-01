@@ -117,6 +117,20 @@ class GpuSetupTests(unittest.TestCase):
         self.assertNotIn("SINTIA_SETUP_GPU_CHOICE", environment)
         self.assertNotIn("CMAKE_GENERATOR", environment)
         self.assertEqual(environment["PIP_INDEX_URL"], "https://example.invalid/simple")
+        if sintia_gpu_setup.sys.platform.startswith("linux"):
+            self.assertIn("-DCMAKE_INSTALL_RPATH=$ORIGIN", environment["CMAKE_ARGS"])
+            self.assertIn("-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON", environment["CMAKE_ARGS"])
+
+    def test_broken_whisper_binding_does_not_report_gpu_backend(self):
+        with (
+            patch.object(
+                sintia_gpu_setup,
+                "_module_directory",
+                return_value=Path("site-packages"),
+            ),
+            patch("builtins.__import__", side_effect=ImportError("missing libwhisper")),
+        ):
+            self.assertEqual(sintia_gpu_setup._installed_gpu_backends(), [])
 
 
 if __name__ == "__main__":

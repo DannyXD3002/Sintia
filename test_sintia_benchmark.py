@@ -45,21 +45,31 @@ class BenchmarkConfigurationTests(unittest.TestCase):
 
             self.assertEqual(gpu_backend_names("", module_dir), ["VULKAN"])
 
-    def test_windows_gpu_inventory_uses_native_adapter_detection_first(self):
+    def test_windows_gpu_inventory_merges_native_and_cim_adapters(self):
         with (
             patch.object(sintia_benchmark, "os", SimpleNamespace(name="nt")),
-            patch.object(sintia_benchmark.shutil, "which", return_value=None),
+            patch.object(
+                sintia_benchmark.shutil,
+                "which",
+                side_effect=lambda name: "powershell.exe" if name == "powershell.exe" else None,
+            ),
             patch.object(
                 sintia_benchmark,
                 "_windows_gpu_inventory",
                 return_value=["Intel(R) HD Graphics 620"],
             ),
-            patch.object(sintia_benchmark, "_run_output") as run_output,
+            patch.object(
+                sintia_benchmark,
+                "_run_output",
+                return_value='["Intel(R) HD Graphics 620", "NVIDIA GeForce RTX 4080"]',
+            ),
         ):
             devices = gpu_inventory()
 
-        self.assertEqual(devices, ["Intel(R) HD Graphics 620"])
-        run_output.assert_not_called()
+        self.assertEqual(
+            devices,
+            ["Intel(R) HD Graphics 620", "NVIDIA GeForce RTX 4080"],
+        )
 
     def test_windows_gpu_inventory_allows_cold_powershell_startup(self):
         with (
