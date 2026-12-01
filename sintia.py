@@ -160,6 +160,22 @@ def _whisper_context_params(use_gpu: bool | None) -> dict | None:
     return None if use_gpu is None else {"use_gpu": use_gpu}
 
 
+def _load_whisper_model(model_class: type, model_path: Path, options: dict, use_gpu: bool | None):
+    model_options = dict(options)
+    context_params = _whisper_context_params(use_gpu)
+    if context_params is not None:
+        model_options["context_params"] = context_params
+    try:
+        return model_class(str(model_path), **model_options)
+    except Exception as gpu_error:
+        if use_gpu is False:
+            raise
+        mode = "GPU" if use_gpu is True else "automático"
+        log.warning("No pude cargar Whisper en modo %s; reintentaré en CPU: %s", mode, gpu_error)
+        model_options["context_params"] = {"use_gpu": False}
+        return model_class(str(model_path), **model_options)
+
+
 # ----------------------------------------------------------------- Config
 VOSK_MODEL_DIR = Path(
     os.environ.get("SINTIA_VOSK_MODEL", APP_DIR / "vosk-model-small-es-0.42")
@@ -531,10 +547,12 @@ class SintiaApp:
                             "print_progress": False,
                             "print_realtime": False,
                         }
-                        context_params = _whisper_context_params(WHISPER_USE_GPU)
-                        if context_params is not None:
-                            whisper_options["context_params"] = context_params
-                        self.whisper = WhisperCppModel(str(WHISPER_MODEL_PATH), **whisper_options)
+                        self.whisper = _load_whisper_model(
+                            WhisperCppModel,
+                            WHISPER_MODEL_PATH,
+                            whisper_options,
+                            WHISPER_USE_GPU,
+                        )
                         log.info("Whisper.cpp activo: %s (%s hilos)", WHISPER_MODEL_PATH.name, WHISPER_THREADS)
                     except Exception as whisper_ex:  # noqa: BLE001
                         log.exception("No pude cargar Whisper; usaré Vosk: %s", whisper_ex)
@@ -1070,7 +1088,10 @@ def run_doctor(ping: bool = False) -> int:
     if WhisperCppModel is not None:
         try:
             import _pywhispercpp
-            gpu_backends = gpu_backend_names(str(_pywhispercpp.whisper_print_system_info()))
+            gpu_backends = gpu_backend_names(
+                str(_pywhispercpp.whisper_print_system_info()),
+                Path(_pywhispercpp.__file__).parent,
+            )
         except (ImportError, OSError, RuntimeError) as ex:
             row("warn", "Backend GPU de Whisper", f"no pude consultar el motor: {ex}")
         else:

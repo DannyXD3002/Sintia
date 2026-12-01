@@ -31,6 +31,20 @@ class BenchmarkConfigurationTests(unittest.TestCase):
             ["CUDA", "VULKAN"],
         )
 
+    def test_vulkan_backend_is_detected_from_its_bundled_library(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module_dir = Path(directory)
+            (module_dir / "ggml-vulkan-example.dll").touch()
+
+            self.assertEqual(gpu_backend_names("CPU: AVX2 = 1", module_dir), ["VULKAN"])
+
+    def test_vulkan_backend_is_detected_from_linux_shared_library(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module_dir = Path(directory)
+            (module_dir / "libggml-vulkan.so").touch()
+
+            self.assertEqual(gpu_backend_names("", module_dir), ["VULKAN"])
+
     def test_windows_gpu_inventory_uses_native_adapter_detection_first(self):
         with (
             patch.object(sintia_benchmark, "os", SimpleNamespace(name="nt")),

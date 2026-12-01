@@ -367,6 +367,16 @@ if (-not $SkipApiKey) {
     }
 }
 
+if ($WhisperFile) {
+    Write-Step 'Detectando GPU y preparando Vulkan opcional para Whisper'
+    & $VenvPython (Join-Path $Root 'sintia_gpu_setup.py') --env-file $EnvFile
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning 'No pude preparar Vulkan; Whisper seguirá disponible en CPU.'
+    }
+    & icacls $EnvFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'No pude restaurar los permisos privados del archivo de configuración.' }
+}
+
 if ($PerformanceTest) {
     Write-Step 'Midiendo rendimiento de Whisper en este equipo'
     & $VenvPython (Join-Path $Root 'sintia_benchmark.py') --model $WhisperPath --env-file $EnvFile

@@ -9,6 +9,7 @@ from setup_gui import (
     cleanup_downloaded_content,
     format_megabytes,
     parse_event,
+    whisper_gpu_setup_requested,
 )
 
 
@@ -21,6 +22,13 @@ class SetupGuiHelperTests(unittest.TestCase):
         self.assertIsNone(parse_event("ordinary installer output"))
         event = parse_event('SINTIA_GUI_EVENT:{"type":"stage","message":"Descargando"}')
         self.assertEqual(event, {"type": "stage", "message": "Descargando"})
+
+    def test_gpu_setup_confirmation_is_only_requested_for_whisper_models(self):
+        self.assertTrue(whisper_gpu_setup_requested(["--pc"]))
+        self.assertTrue(whisper_gpu_setup_requested(["--model", "tiny"]))
+        self.assertFalse(whisper_gpu_setup_requested(["--model", "vosk"]))
+        self.assertFalse(whisper_gpu_setup_requested(["--regenerate", "base"]))
+        self.assertFalse(whisper_gpu_setup_requested([]))
 
     def test_setup_window_builds_without_starting_the_installer(self):
         try:

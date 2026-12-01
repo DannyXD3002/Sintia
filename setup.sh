@@ -395,6 +395,17 @@ if ! grep -Eq '^ANTHROPIC_API_KEY=.+' "$ENV_FILE"; then
   fi
 fi
 
+if [[ -n "$MODEL_NAME" ]]; then
+  GPU_SETUP_ARGS=(--env-file "$ENV_FILE")
+  [[ $OFFLINE == 0 ]] || GPU_SETUP_ARGS+=(--offline)
+  [[ $APT == 1 ]] || GPU_SETUP_ARGS+=(--no-system-packages)
+  say "Detectando GPU y preparando Vulkan opcional para Whisper"
+  if ! venv/bin/python sintia_gpu_setup.py "${GPU_SETUP_ARGS[@]}"; then
+    warn "No pude preparar Vulkan; Whisper seguirá disponible en CPU."
+  fi
+  chmod 600 "$ENV_FILE"
+fi
+
 if [[ $PERFORMANCE_TEST == 1 ]]; then
   say "Midiendo rendimiento de Whisper en este equipo"
   venv/bin/python sintia_benchmark.py --model "$MODEL_DIR/$MODEL_NAME" --env-file "$ENV_FILE" || {

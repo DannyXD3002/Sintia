@@ -463,6 +463,27 @@ class WhisperAudioTests(unittest.TestCase):
         self.assertEqual(sintia._whisper_context_params(False), {"use_gpu": False})
         self.assertEqual(sintia._whisper_context_params(True), {"use_gpu": True})
 
+    def test_whisper_retries_on_cpu_when_gpu_initialization_fails(self):
+        calls = []
+
+        class FakeModel:
+            def __init__(self, _path, **options):
+                calls.append(options)
+                if options["context_params"]["use_gpu"]:
+                    raise RuntimeError("GPU no disponible")
+
+        model = sintia._load_whisper_model(
+            FakeModel,
+            Path("model.bin"),
+            {"n_threads": 4},
+            True,
+        )
+
+        self.assertIsInstance(model, FakeModel)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["context_params"], {"use_gpu": True})
+        self.assertEqual(calls[1]["context_params"], {"use_gpu": False})
+
     def test_whisper_audio_is_float32_and_resampled_to_16khz(self):
         if sintia.np is None:
             self.skipTest("NumPy no está instalado en el entorno de pruebas")

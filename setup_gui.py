@@ -43,6 +43,15 @@ def parse_event(line: str) -> dict | None:
     return event if isinstance(event, dict) else None
 
 
+def whisper_gpu_setup_requested(args: list[str]) -> bool:
+    if "--pc" in args:
+        return True
+    for index, argument in enumerate(args[:-1]):
+        if argument in ("--model", "--modelo"):
+            return args[index + 1].casefold() not in {"vosk", "off", "none"}
+    return False
+
+
 def cleanup_downloaded_content(root: Path) -> list[str]:
     root = root.resolve()
     targets = [
@@ -371,6 +380,18 @@ class SetupWindow:
                 show="*",
                 parent=self.root,
             )
+        gpu_choice = None
+        if whisper_gpu_setup_requested(child_args) and "--offline" not in child_args:
+            accepted = messagebox.askyesno(
+                "Aceleración GPU opcional",
+                "Sintia detectará si hay una GPU compatible. Si la encuentra, "
+                "¿permites que el instalador descargue e instale herramientas "
+                "de desarrollo para intentar habilitar Vulkan en Whisper? "
+                "Puede requerir varios GB y permisos de administrador. "
+                "Si eliges No o no hay una GPU compatible, Sintia usará CPU.",
+                parent=self.root,
+            )
+            gpu_choice = "yes" if accepted else "no"
         environment = os.environ.copy()
         environment["SINTIA_SETUP_GUI"] = "1"
         environment["PIP_PROGRESS_BAR"] = "on"
@@ -378,6 +399,8 @@ class SetupWindow:
             environment["ANTHROPIC_API_KEY"] = key
         elif not skip_key and not has_saved_key:
             child_args.append("--skip-api-key")
+        if gpu_choice is not None:
+            environment["SINTIA_SETUP_GPU_CHOICE"] = gpu_choice
         command = self._child_command(child_args)
         self._write_log("Instalando componentes; el avance aparecerá aquí.", "event")
         self.component.configure(text="Iniciando instalación…")

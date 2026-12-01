@@ -30,13 +30,27 @@ def thread_candidates(cpu_count: int) -> list[int]:
     return sorted({count for count in (1, 2, 4, 8, 16, 24, 32, limit) if count <= limit})
 
 
-def gpu_backend_names(system_info: str) -> list[str]:
+def gpu_backend_names(system_info: str, module_dir: Path | None = None) -> list[str]:
     backends = ("CUDA", "VULKAN", "METAL", "HIP", "SYCL")
-    return [
+    supported = [
         backend
         for backend in backends
         if re.search(rf"(?:GGML_)?{backend}\s*=\s*1\b", system_info, re.IGNORECASE)
     ]
+    if "VULKAN" not in supported and module_dir is not None:
+        library_dirs = (
+            module_dir,
+            module_dir / "pywhispercpp.libs",
+            module_dir.parent / "pywhispercpp.libs",
+        )
+        if any(
+            path.is_file()
+            for directory in library_dirs
+            for pattern in ("ggml-vulkan*", "libggml-vulkan*")
+            for path in directory.glob(pattern)
+        ):
+            supported.append("VULKAN")
+    return supported
 
 
 def choose_best_result(results: list[dict]) -> dict:
@@ -438,7 +452,7 @@ def run_benchmark(model_path: Path, env_file: Path) -> int:
     cpu_count = os.cpu_count() or 1
     gpu_devices = gpu_inventory()
     system_info = str(_pywhispercpp.whisper_print_system_info())
-    supported_backends = gpu_backend_names(system_info)
+    supported_backends = gpu_backend_names(system_info, Path(_pywhispercpp.__file__).parent)
 
     print("Diagnóstico del equipo:")
     print(f"  Sistema: {platform.platform()}")
