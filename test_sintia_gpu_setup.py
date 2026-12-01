@@ -10,6 +10,10 @@ import sintia_gpu_setup
 
 
 class GpuSetupTests(unittest.TestCase):
+    def test_gpu_setup_is_automatic_without_an_explicit_no(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(sintia_gpu_setup._confirm_install())
+
     def test_no_detected_gpu_skips_confirmation_and_build(self):
         with (
             patch.object(sintia_gpu_setup.platform, "system", return_value="Linux"),
@@ -42,7 +46,7 @@ class GpuSetupTests(unittest.TestCase):
             self.assertIn('SINTIA_ASR_USE_GPU="auto"', content)
             confirm.assert_not_called()
 
-    def test_explicit_cpu_setting_is_preserved_when_backend_exists(self):
+    def test_existing_backend_replaces_cpu_setting_with_auto(self):
         with tempfile.TemporaryDirectory() as directory:
             env_file = Path(directory) / "env"
             env_file.write_text('SINTIA_ASR_USE_GPU="0"\n', encoding="utf-8")
@@ -54,7 +58,7 @@ class GpuSetupTests(unittest.TestCase):
             ):
                 sintia_gpu_setup.prepare_gpu(env_file)
 
-            self.assertEqual(env_file.read_text(encoding="utf-8"), 'SINTIA_ASR_USE_GPU="0"\n')
+            self.assertIn('SINTIA_ASR_USE_GPU="auto"', env_file.read_text(encoding="utf-8"))
 
     def test_declining_optional_gpu_install_keeps_cpu_available(self):
         with (

@@ -399,7 +399,7 @@ if [[ -n "$MODEL_NAME" ]]; then
   GPU_SETUP_ARGS=(--env-file "$ENV_FILE")
   [[ $OFFLINE == 0 ]] || GPU_SETUP_ARGS+=(--offline)
   [[ $APT == 1 ]] || GPU_SETUP_ARGS+=(--no-system-packages)
-  say "Detectando GPU y preparando Vulkan opcional para Whisper"
+  say "Detectando GPU y preparando Vulkan automáticamente para Whisper"
   if ! venv/bin/python sintia_gpu_setup.py "${GPU_SETUP_ARGS[@]}"; then
     warn "No pude preparar Vulkan; Whisper seguirá disponible en CPU."
   fi

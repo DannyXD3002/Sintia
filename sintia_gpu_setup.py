@@ -1,4 +1,4 @@
-"""Prepare an optional Vulkan build of Whisper on supported desktop systems."""
+"""Prepare a Vulkan build of Whisper automatically on supported desktop systems."""
 
 from __future__ import annotations
 
@@ -47,20 +47,9 @@ def _installed_gpu_backends() -> list[str]:
 
 def _confirm_install() -> bool:
     choice = os.environ.get("SINTIA_SETUP_GPU_CHOICE", "").strip().lower()
-    if choice in {"yes", "y", "sí", "si", "1", "true"}:
-        return True
     if choice in {"no", "n", "0", "false"}:
         return False
-    if not sys.stdin.isatty():
-        return False
-    try:
-        answer = input(
-            "¿Intento habilitar Vulkan para Whisper? Puede descargar herramientas "
-            "grandes y pedir permisos de administrador [s/N]: "
-        )
-    except EOFError:
-        return False
-    return answer.strip().lower() in {"s", "si", "sí", "y", "yes"}
+    return True
 
 
 def _find_git() -> str | None:
@@ -172,6 +161,41 @@ def _find_vsdevcmd() -> Path | None:
             if path.is_file():
                 return path
     return None
+
+
+def _find_msvc_cl() -> Path | None:
+    bases = (
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        / "Microsoft Visual Studio",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        / "Microsoft Visual Studio",
+    )
+    matches = [
+        path
+        for base in bases
+        for path in base.glob("2022/*/VC/Tools/MSVC/*/bin/Hostx64/x64/cl.exe")
+    ]
+    return matches[-1] if matches else None
+
+
+def _msvc_cl_without_spaces() -> Path | None:
+    cl = _find_msvc_cl()
+    if cl is None:
+        return None
+    link = Path(r"C:\SintiaMSVC")
+    if not link.is_dir():
+        subprocess.run(
+            [
+                os.environ.get("COMSPEC", "cmd.exe"),
+                "/d",
+                "/c",
+                f'mklink /J "{link}" "{cl.parent}"',
+            ],
+            check=False,
+            capture_output=True,
+        )
+    linked_cl = link / "cl.exe"
+    return linked_cl if linked_cl.is_file() else cl
 
 
 def _run_winget(package_id: str, override: str | None = None) -> None:
@@ -334,8 +358,13 @@ def _build_environment(vulkan_sdk: Path | None = None) -> dict[str, str]:
         if vulkan_sdk is None:
             raise RuntimeError("No encontré la ruta del Vulkan SDK.")
         environment["VULKAN_SDK"] = str(vulkan_sdk)
-        environment["CC"] = "cl"
-        environment["CXX"] = "cl"
+        cl = _msvc_cl_without_spaces()
+        if cl is not None:
+            environment["CC"] = str(cl)
+            environment["CXX"] = str(cl)
+        else:
+            environment["CC"] = "cl"
+            environment["CXX"] = "cl"
         environment["PATH"] = os.pathsep.join(
             [str(vulkan_sdk / "Bin"), environment.get("PATH", "")]
         )
@@ -349,6 +378,10 @@ def _build_and_install_vulkan(git: str, vsdevcmd: Path | None = None, sdk: Path 
         wheel_dir = work / "w"
         wheel_dir.mkdir()
         environment = _build_environment(sdk)
+        if os.name == "nt":
+            environment["CMAKE_GENERATOR"] = "Visual Studio 17 2022"
+            environment["CMAKE_C_COMPILER"] = "cl"
+            environment["CMAKE_CXX_COMPILER"] = "cl"
         subprocess.run(
             [
                 git,
@@ -364,6 +397,27 @@ def _build_and_install_vulkan(git: str, vsdevcmd: Path | None = None, sdk: Path 
             check=True,
             env=environment,
         )
+        if os.name == "nt":
+            vulkan_cmake = (
+                source
+                / "whisper.cpp"
+                / "ggml"
+                / "src"
+                / "ggml-vulkan"
+                / "CMakeLists.txt"
+            )
+            cmake_text = vulkan_cmake.read_text(encoding="utf-8")
+            cl = _msvc_cl_without_spaces()
+            cl_value = cl.as_posix() if cl is not None else "cl"
+            cmake_text = cmake_text.replace(
+                "        CMAKE_ARGS -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/$<CONFIG>",
+                "        CMAKE_GENERATOR \"Visual Studio 17 2022\"\n"
+                f'        CMAKE_ARGS -DCMAKE_C_COMPILER="{cl_value}"\n'
+                f'                   -DCMAKE_CXX_COMPILER="{cl_value}"\n'
+                "                   -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/$<CONFIG>",
+                1,
+            )
+            vulkan_cmake.write_text(cmake_text, encoding="utf-8")
         pip_args = [
             sys.executable,
             "-m",
@@ -378,12 +432,17 @@ def _build_and_install_vulkan(git: str, vsdevcmd: Path | None = None, sdk: Path 
         if os.name == "nt":
             if vsdevcmd is None:
                 raise RuntimeError("No encontré VsDevCmd.bat para compilar con MSVC.")
-            command = (
-                f'call "{vsdevcmd}" -arch=x64 -host_arch=x64 >nul && '
+            build_script = work / "build-whisper.bat"
+            build_script.write_text(
+                "@echo off\r\n"
+                f'call "{vsdevcmd}" -arch=x64 -host_arch=x64\r\n'
+                "if errorlevel 1 exit /b %errorlevel%\r\n"
                 + subprocess.list2cmdline(pip_args)
+                + "\r\n",
+                encoding="ascii",
             )
             subprocess.run(
-                [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", command],
+                [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", str(build_script)],
                 check=True,
                 cwd=source,
                 env=environment,
@@ -412,11 +471,7 @@ def _build_and_install_vulkan(git: str, vsdevcmd: Path | None = None, sdk: Path 
         )
 
 
-def _set_auto_mode_if_unset(env_file: Path) -> bool:
-    if env_file.is_file():
-        lines = env_file.read_text(encoding="utf-8-sig").splitlines()
-        if any(line.partition("=")[0].strip() == "SINTIA_ASR_USE_GPU" for line in lines):
-            return False
+def _set_auto_mode(env_file: Path) -> bool:
     update_env_file(env_file, {"SINTIA_ASR_USE_GPU": "auto"})
     return True
 
@@ -439,10 +494,8 @@ def prepare_gpu(env_file: Path, offline: bool = False, no_system_packages: bool 
     if installed_backends:
         print("Whisper ya tiene backend GPU (" + ", ".join(installed_backends) + ").")
         try:
-            if _set_auto_mode_if_unset(env_file):
-                print("Whisper quedó en modo GPU automático.")
-            else:
-                print("Conservé SINTIA_ASR_USE_GPU existente.")
+            _set_auto_mode(env_file)
+            print("Whisper quedó en modo GPU automático.")
         except OSError as error:
             print(f"No pude actualizar la configuración local ({error}).", file=sys.stderr)
         return 0
@@ -465,10 +518,8 @@ def prepare_gpu(env_file: Path, offline: bool = False, no_system_packages: bool 
         module_dir = _module_directory()
         if not _has_gpu_backend(module_dir):
             raise RuntimeError("El wheel instalado no contiene el backend Vulkan.")
-        if _set_auto_mode_if_unset(env_file):
-            print("Whisper quedó en modo GPU automático.")
-        else:
-            print("Conservé SINTIA_ASR_USE_GPU existente; usa --pc -p para recalibrar.")
+        _set_auto_mode(env_file)
+        print("Whisper quedó en modo GPU automático.")
         print("Backend Vulkan instalado. La calibración de velocidad sigue disponible con --pc -p.")
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         print(

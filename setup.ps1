@@ -168,9 +168,30 @@ if ($GuiWorker) {
 Write-Host "`n==> Comprobando Python" -ForegroundColor Cyan
 $Python = Get-Command py -ErrorAction SilentlyContinue
 if ($Python) {
-    & py -3 -c "import sys; assert sys.version_info >= (3,10), 'Sintia necesita Python 3.10 o superior'"
-    if ($LASTEXITCODE -ne 0) { throw 'Instala Python 3.10 o superior desde python.org e incluye Tcl/Tk.' }
-    $Py = 'py'; $PyArgs = @('-3')
+    $Py = 'py'
+    $PreferredVersion = ''
+    $ProbePreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    foreach ($Version in @('3.12', '3.11', '3.10')) {
+        & py "-$Version" -c "import sys; raise SystemExit(0)" 2>$null
+        if ($LASTEXITCODE -eq 0) { $PreferredVersion = $Version; break }
+    }
+    $ErrorActionPreference = $ProbePreference
+    if (-not $PreferredVersion) {
+        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+            throw 'No encuentro Python 3.10-3.12 ni winget para instalar una versión compatible.'
+        }
+        Write-Host 'Instalando Python 3.12 automáticamente para compilar Whisper compatible…' -ForegroundColor Cyan
+        winget install --id Python.Python.3.12 --exact --source winget --silent --accept-package-agreements --accept-source-agreements
+        if ($LASTEXITCODE -ne 0) { throw 'No pude instalar Python 3.12 automáticamente.' }
+        $ProbePreference = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        & py -3.12 -c "import sys; assert sys.version_info[:2] == (3,12)" 2>$null
+        $ErrorActionPreference = $ProbePreference
+        if ($LASTEXITCODE -ne 0) { throw 'Python 3.12 se instaló pero el lanzador py no lo encuentra.' }
+        $PreferredVersion = '3.12'
+    }
+    $PyArgs = @("-$PreferredVersion")
 } else {
     $Python = Get-Command python -ErrorAction SilentlyContinue
     if (-not $Python) { throw 'No encuentro Python. Instala Python 3.10+ y activa Add Python to PATH.' }
@@ -302,6 +323,10 @@ if ($RegenerateOnly) {
 
 $VenvPython = Join-Path $Root '.venv\Scripts\python.exe'
 Write-Step 'Preparando entorno virtual'
+if ((Test-Path $VenvPython) -and $PyArgs.Count -gt 0) {
+    & $VenvPython -c "import sys; raise SystemExit(0 if sys.version_info[:2] == tuple(map(int, '$($PyArgs[0].TrimStart('-'))'.split('.'))) else 1)" 2>$null
+    if ($LASTEXITCODE -ne 0) { $Recreate = $true }
+}
 if ($Recreate -and (Test-Path (Join-Path $Root '.venv'))) { Remove-Item -Recurse -Force (Join-Path $Root '.venv') }
 if (-not (Test-Path $VenvPython)) {
     Invoke-WithSpinner 'Creando entorno virtual' { param($PythonCommand, $PythonArgs, $WorkingRoot) & $PythonCommand @PythonArgs -m venv (Join-Path $WorkingRoot '.venv'); if ($LASTEXITCODE -ne 0) { throw 'No pude crear el entorno virtual.' } } @($Py, $PyArgs, $Root)
@@ -368,7 +393,7 @@ if (-not $SkipApiKey) {
 }
 
 if ($WhisperFile) {
-    Write-Step 'Detectando GPU y preparando Vulkan opcional para Whisper'
+    Write-Step 'Detectando GPU y preparando Vulkan automáticamente para Whisper'
     & $VenvPython (Join-Path $Root 'sintia_gpu_setup.py') --env-file $EnvFile
     if ($LASTEXITCODE -ne 0) {
         Write-Warning 'No pude preparar Vulkan; Whisper seguirá disponible en CPU.'
