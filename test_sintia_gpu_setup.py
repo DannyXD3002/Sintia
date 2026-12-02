@@ -220,11 +220,11 @@ class GpuSetupTests(unittest.TestCase):
             )
             cmake_file.parent.mkdir(parents=True)
             cmake_file.write_text(
-                "include(ExternalProject)\\n"
-                "ExternalProject_Add(\\n"
-                "    vulkan-shaders-gen\\n"
-                "    SOURCE_DIR ./vulkan-shaders\\n"
-                ")\\n",
+                "include(ExternalProject)\n"
+                "ExternalProject_Add(\n"
+                "    vulkan-shaders-gen\n"
+                "    SOURCE_DIR ./vulkan-shaders\n"
+                ")\n",
                 encoding="utf-8",
             )
             log_path = root / "vulkan-build.log"
