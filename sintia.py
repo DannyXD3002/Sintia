@@ -1028,6 +1028,7 @@ class SintiaApp:
                 self.cancel,
                 self.voice.say,
                 self.persist,
+                self.memory_store,
             )
         return self.conversation.stream_answer(text)
 
