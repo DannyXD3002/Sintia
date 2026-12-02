@@ -432,7 +432,8 @@ try {
     Write-Warning 'El diagnóstico encontró problemas. Revisa los mensajes anteriores y ejecuta .\.venv\Scripts\python.exe .\sintia.py --doctor cuando los hayas corregido.'
 }
 if ($ModelSelected -and $WhisperFile) {
-    Write-Host "Whisper integrado y seleccionado: $WhisperPath" -ForegroundColor Green
+    Write-Host "Modelo Whisper integrado y seleccionado: $WhisperPath" -ForegroundColor Green
+    Write-Host 'El resultado de Vulkan se informa por separado arriba; si falló, la configuración queda en CPU.' -ForegroundColor Gray
     if ($PcProfile -and -not $PerformanceTest) { Write-Host 'Perfil PC activo: Large-v3 Turbo; Vosk ligero conserva la escucha continua.' -ForegroundColor Gray }
     if ($PerformanceTest) { Write-Host 'Perfil PC optimizado con la prueba de rendimiento.' -ForegroundColor Gray }
 } elseif ($ModelSelected) {
