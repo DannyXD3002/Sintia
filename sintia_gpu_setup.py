@@ -398,14 +398,7 @@ def _configure_windows_build_environment(
 def _patch_vulkan_shader_generator_cmake(
     whisper_source: Path, log_path: Path
 ) -> None:
-    """Forward the parent Visual Studio generator to ggml's nested project.
-
-    ggml builds vulkan-shaders-gen with ExternalProject_Add. Some CMake/MSVC
-    combinations fail to rediscover the compiler in that nested configure.
-    ExternalProject supports explicit CMAKE_GENERATOR and
-    CMAKE_GENERATOR_PLATFORM options, which are inherited from this parent
-    configure and avoid relying on a second generator autodetection.
-    """
+    """Make ggml's ExternalProject reuse the exact parent MSVC toolchain."""
     cmake_file = (
         whisper_source / "ggml" / "src" / "ggml-vulkan" / "CMakeLists.txt"
     )
@@ -414,34 +407,68 @@ def _patch_vulkan_shader_generator_cmake(
             "No encontré el CMakeLists de ggml-vulkan en el submódulo whisper.cpp."
         )
     original = cmake_file.read_text(encoding="utf-8")
-    if "CMAKE_GENERATOR_PLATFORM" in original and "vulkan-shaders-gen" in original:
+    if "SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN" in original:
         _append_build_log(
             log_path,
             "PATCH CMAKE",
-            "El subproyecto ya declara explícitamente el generador y la plataforma.",
+            "El subproyecto ya contiene la propagación explícita del toolchain MSVC.",
         )
         return
 
-    pattern = r"(ExternalProject_Add\(\s*vulkan-shaders-gen\s*)"
+    marker = "    ExternalProject_Add(\\n        vulkan-shaders-gen"
     replacement = (
-        r"\1"
-        'CMAKE_GENERATOR "${CMAKE_GENERATOR}"\n'
-        '    CMAKE_GENERATOR_PLATFORM "${CMAKE_GENERATOR_PLATFORM}"\n'
-        '    CMAKE_GENERATOR_TOOLSET "${CMAKE_GENERATOR_TOOLSET}"\n'
+        "    # Sintia: propagate the selected Visual Studio installation and toolchain.\\n"
+        "    set(SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN\\n"
+        "        CMAKE_GENERATOR \\"${CMAKE_GENERATOR}\\"\\n"
+        "    )\\n"
+        "    if(CMAKE_GENERATOR_PLATFORM)\\n"
+        "        list(APPEND SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN\\n"
+        "            CMAKE_GENERATOR_PLATFORM \\"${CMAKE_GENERATOR_PLATFORM}\\" )\\n"
+        "    endif()\\n"
+        "    if(CMAKE_GENERATOR_TOOLSET)\\n"
+        "        list(APPEND SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN\\n"
+        "            CMAKE_GENERATOR_TOOLSET \\"${CMAKE_GENERATOR_TOOLSET}\\" )\\n"
+        "    endif()\\n"
+        "    if(CMAKE_GENERATOR_INSTANCE)\\n"
+        "        list(APPEND SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN\\n"
+        "            CMAKE_GENERATOR_INSTANCE \\"${CMAKE_GENERATOR_INSTANCE}\\" )\\n"
+        "    endif()\\n"
+        "    ExternalProject_Add(\\n"
+        "        vulkan-shaders-gen\\n"
+        "        ${SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN}"
     )
-    patched, count = re.subn(pattern, replacement, original, count=1)
-    if count != 1:
+    if marker not in original:
         raise RuntimeError(
             "No pude localizar ExternalProject_Add(vulkan-shaders-gen); "
             "la versión de ggml cambió y no aplicaré un parche ambiguo."
         )
-    cmake_file.write_text(patched, encoding="utf-8", newline="\n")
+    patched = original.replace(marker, replacement, 1)
+    cmake_args_marker = (
+        "        CMAKE_ARGS -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/$<CONFIG>\\n"
+        "                   -DCMAKE_INSTALL_BINDIR=.\\n"
+        "                   -DCMAKE_BUILD_TYPE=$<CONFIG>\\n"
+    )
+    cmake_args_replacement = (
+        "        CMAKE_ARGS -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/$<CONFIG>\\n"
+        "                   -DCMAKE_INSTALL_BINDIR=.\\n"
+        "                   -DCMAKE_BUILD_TYPE=$<CONFIG>\\n"
+        "                   -DCMAKE_C_COMPILER:FILEPATH=${CMAKE_C_COMPILER}\\n"
+        "                   -DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER}\\n"
+    )
+    if cmake_args_marker not in patched:
+        raise RuntimeError(
+            "No pude localizar CMAKE_ARGS de vulkan-shaders-gen; "
+            "no aplicaré un parche parcial."
+        )
+    patched = patched.replace(cmake_args_marker, cmake_args_replacement, 1)
+    cmake_file.write_text(patched, encoding="utf-8", newline="\\n")
     _append_build_log(
         log_path,
         "PATCH CMAKE APLICADO",
-        "vulkan-shaders-gen recibirá CMAKE_GENERATOR y "
-        "CMAKE_GENERATOR_PLATFORM y CMAKE_GENERATOR_TOOLSET del proyecto principal.",
+        "vulkan-shaders-gen recibirá generador, plataforma, toolset, "
+        "instancia de Visual Studio y rutas explícitas de C/C++.",
     )
+
 
 def _append_build_log(log_path: Path, title: str, output: str = "") -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
