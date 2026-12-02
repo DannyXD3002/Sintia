@@ -393,92 +393,154 @@ def _configure_windows_build_environment(
     )
 
 
-def _build_and_install_vulkan(git: str, vsdevcmd: Path | None = None, sdk: Path | None = None) -> None:
+def _append_build_log(log_path: Path, title: str, output: str = "") -> None:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8", errors="replace") as log:
+        log.write("\n" + "=" * 78 + "\n")
+        log.write(title.rstrip() + "\n")
+        if output:
+            log.write(output.rstrip() + "\n")
+        log.flush()
+
+
+def _run_build_step(
+    command: list[str],
+    *,
+    log_path: Path,
+    cwd: Path,
+    environment: dict[str, str],
+    label: str,
+) -> subprocess.CompletedProcess[str]:
+    """Run one build command and persist its complete output for diagnosis."""
+    import shlex
+
+    rendered = subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
+    safe_environment = {
+        key: environment[key]
+        for key in (
+            "GGML_VULKAN", "VULKAN_SDK", "CMAKE_GENERATOR",
+            "CMAKE_GENERATOR_PLATFORM", "CMAKE_ARGS",
+            "CMAKE_BUILD_PARALLEL_LEVEL",
+        )
+        if environment.get(key)
+    }
+    header = (
+        f"PASO: {label}\nCOMANDO: {rendered}\nDIRECTORIO: {cwd}\n"
+        f"VARIABLES DE COMPILACION: {safe_environment}"
+    )
+    _append_build_log(log_path, header)
+    result = subprocess.run(
+        command,
+        check=False,
+        cwd=cwd,
+        env=environment,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    output = (
+        "[STDOUT]\n" + (result.stdout or "")
+        + "\n[STDERR]\n" + (result.stderr or "")
+        + f"\nCODIGO DE SALIDA: {result.returncode}"
+    )
+    _append_build_log(log_path, f"RESULTADO: {label}", output)
+    if result.returncode:
+        raise RuntimeError(
+            f"{label} falló con código {result.returncode}. "
+            f"Registro completo: {log_path}"
+        )
+    return result
+
+
+def _build_and_install_vulkan(
+    git: str,
+    vsdevcmd: Path | None = None,
+    sdk: Path | None = None,
+    log_path: Path | None = None,
+) -> None:
+    if log_path is None:
+        log_path = Path(__file__).resolve().parent / "logs" / "vulkan-build.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text(
+        "Registro de compilación Whisper.cpp + Vulkan para Sintia\n"
+        f"Plataforma: {platform.platform()}\nPython: {sys.version}\n",
+        encoding="utf-8",
+    )
+    _append_build_log(
+        log_path,
+        f"INICIO DE COMPILACION: {platform.system()}",
+        f"Fuente: {PYWHISPERCPP_SOURCE}\nVersión: {PYWHISPERCPP_TAG}",
+    )
+
     with tempfile.TemporaryDirectory(prefix="sv", dir=tempfile.gettempdir()) as temporary:
         work = Path(temporary)
         source = work / "p"
         wheel_dir = work / "w"
         wheel_dir.mkdir()
         environment = _build_environment(sdk)
-        subprocess.run(
+        _run_build_step(
             [
-                git,
-                "clone",
-                "--depth",
-                "1",
-                "--branch",
-                PYWHISPERCPP_TAG,
-                "--recurse-submodules",
-                PYWHISPERCPP_SOURCE,
-                str(source),
+                git, "clone", "--depth", "1", "--branch", PYWHISPERCPP_TAG,
+                "--recurse-submodules", PYWHISPERCPP_SOURCE, str(source),
             ],
-            check=True,
-            env=environment,
+            log_path=log_path, cwd=work, environment=environment,
+            label="Clonar pywhispercpp y submódulos",
         )
         pip_args = [
-            sys.executable,
-            "-m",
-            "pip",
-            "wheel",
-            "--no-cache-dir",
-            "--no-deps",
-            "--wheel-dir",
-            str(wheel_dir),
-            str(source),
+            sys.executable, "-m", "pip", "wheel", "--no-cache-dir",
+            "--no-deps", "--wheel-dir", str(wheel_dir), str(source),
         ]
         if os.name == "nt":
             if vsdevcmd is None:
-                raise RuntimeError("No encontré VsDevCmd.bat para compilar con MSVC.")
+                raise RuntimeError(
+                    f"No encontré VsDevCmd.bat para compilar con MSVC. Registro: {log_path}"
+                )
             build_script = work / "build-whisper.bat"
             build_script.write_text(
                 "@echo off\r\n"
+                "set PYTHONUTF8=1\r\n"
+                "set PYTHONIOENCODING=utf-8\r\n"
                 f'call "{vsdevcmd}" -arch=x64 -host_arch=x64\r\n'
                 "if errorlevel 1 exit /b %errorlevel%\r\n"
                 + subprocess.list2cmdline(pip_args)
                 + "\r\n",
                 encoding="ascii",
             )
-            build_result = subprocess.run(
-                [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", str(build_script)],
-                check=False,
-                cwd=source,
-                env=environment,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+            _append_build_log(
+                log_path,
+                "SCRIPT build-whisper.bat",
+                build_script.read_text(encoding="ascii"),
             )
-            if build_result.returncode != 0:
-                output = (build_result.stdout or "") + "\n" + (build_result.stderr or "")
-                tail = "\n".join(output.splitlines()[-45:]).strip()
-                detail = f"\nÚltimas líneas del compilador:\n{tail}" if tail else ""
-                raise RuntimeError(
-                    f"La compilación de pywhispercpp/Vulkan terminó con código "
-                    f"{build_result.returncode}.{detail}"
-                )
+            _run_build_step(
+                [
+                    os.environ.get("COMSPEC", "cmd.exe"),
+                    "/d", "/c", str(build_script),
+                ],
+                log_path=log_path, cwd=source, environment=environment,
+                label="Compilar wheel con MSVC y Vulkan",
+            )
         else:
-            subprocess.run(
+            _run_build_step(
                 pip_args,
-                check=True,
-                cwd=source,
-                env=environment,
+                log_path=log_path, cwd=source, environment=environment,
+                label="Compilar wheel con CMake y Vulkan",
             )
+
         wheels = list(wheel_dir.glob("pywhispercpp*.whl"))
         if len(wheels) != 1:
-            raise RuntimeError("La compilación no produjo exactamente un wheel.")
-        subprocess.run(
+            raise RuntimeError(
+                f"La compilación no produjo exactamente un wheel. Registro: {log_path}"
+            )
+        _run_build_step(
             [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                "--force-reinstall",
-                "--no-deps",
-                str(wheels[0]),
+                sys.executable, "-m", "pip", "install",
+                "--force-reinstall", "--no-deps", str(wheels[0]),
             ],
-            check=True,
+            log_path=log_path, cwd=work, environment=environment,
+            label="Instalar wheel Vulkan compilado",
         )
-
+    _append_build_log(log_path, "FIN", "Compilación e instalación completadas.")
 
 def _set_auto_mode(env_file: Path) -> bool:
     update_env_file(env_file, {"SINTIA_ASR_USE_GPU": "auto"})
