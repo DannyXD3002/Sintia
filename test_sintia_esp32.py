@@ -11,6 +11,7 @@ from sintia_esp32 import (
     Esp32Error,
     validate_esp32_token,
     validate_esp32_url,
+    generate_esp32_token,
 )
 
 TOKEN = "sintia-local-token-0123456789-abcdef"
@@ -34,6 +35,15 @@ class Esp32ControllerTests(unittest.TestCase):
             validate_esp32_token("short")
         with self.assertRaises(ValueError):
             validate_esp32_token("x" * 31 + "\r\nInjected: true")
+
+    def test_generated_token_is_secure_format_and_unique(self):
+        first = generate_esp32_token()
+        second = generate_esp32_token()
+
+        self.assertNotEqual(first, second)
+        self.assertGreaterEqual(len(first), 32)
+        self.assertLessEqual(len(first), 128)
+        self.assertEqual(validate_esp32_token(first), first)
 
     def test_discovery_accepts_only_known_outputs(self):
         class FakeResponse:
