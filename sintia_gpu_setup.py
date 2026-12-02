@@ -530,6 +530,17 @@ def _run_build_step(
     return result
 
 
+def _vulkan_work_directory() -> Path:
+    """Return a short build path on Windows to keep MSBuild paths below MAX_PATH."""
+    configured = os.environ.get("SINTIA_VULKAN_BUILD_DIR", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    if platform.system() == "Windows":
+        drive = os.environ.get("SystemDrive", "C:")
+        return Path(drive + r"\\SintiaBuild")
+    return Path(__file__).resolve().parent / ".build" / "vulkan"
+
+
 def _build_and_install_vulkan(
     git: str,
     vsdevcmd: Path | None = None,
@@ -550,9 +561,10 @@ def _build_and_install_vulkan(
         f"Fuente: {PYWHISPERCPP_SOURCE}\nVersión: {PYWHISPERCPP_TAG}",
     )
 
-    # Keep source and MSBuild intermediate/output directories outside %TEMP%.
-    # MSBuild emits MSB8029 when those directories live under the temp folder.
-    work = Path(__file__).resolve().parent / ".build" / "vulkan"
+    # Windows' nested CMake/ExternalProject paths can exceed MAX_PATH when
+    # the project lives under Documents or another deeply nested directory.
+    # Keep the complete source/build tree at a short, configurable path.
+    work = _vulkan_work_directory()
     work.mkdir(parents=True, exist_ok=True)
     source = work / "source"
     wheel_dir = work / "wheels"
