@@ -6,3 +6,4 @@ models/*
 voices/*
 __pycache__/
 *.py[cod]
+.build/
