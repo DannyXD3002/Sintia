@@ -364,20 +364,33 @@ def _build_environment(vulkan_sdk: Path | None = None) -> dict[str, str]:
             value for value in (cmake_args, library_rpath_args) if value
         )
     if os.name == "nt":
-        if vulkan_sdk is None:
-            raise RuntimeError("No encontré la ruta del Vulkan SDK.")
-        environment["VULKAN_SDK"] = str(vulkan_sdk)
-        cl = _msvc_cl_without_spaces()
-        if cl is not None:
-            environment["CC"] = str(cl)
-            environment["CXX"] = str(cl)
-        else:
-            environment["CC"] = "cl"
-            environment["CXX"] = "cl"
-        environment["PATH"] = os.pathsep.join(
-            [str(vulkan_sdk / "Bin"), environment.get("PATH", "")]
-        )
+        _configure_windows_build_environment(environment, vulkan_sdk)
     return environment
+
+
+
+def _configure_windows_build_environment(
+    environment: dict[str, str], vulkan_sdk: Path | None
+) -> None:
+    """Prepare MSVC/Vulkan for CMake without forcing a fragile compiler path.
+
+    VsDevCmd initializes the compiler environment in the build batch file.
+    CMake's Visual Studio generator should discover cl.exe from that environment;
+    passing CC/CXX or CMAKE_C_COMPILER here can leak malformed arguments into
+    ExternalProject's nested Vulkan shader-generator configure step.
+    """
+    if vulkan_sdk is None:
+        raise RuntimeError("No encontré la ruta del Vulkan SDK.")
+    environment["VULKAN_SDK"] = str(vulkan_sdk)
+    environment.pop("CC", None)
+    environment.pop("CXX", None)
+    environment.pop("CMAKE_C_COMPILER", None)
+    environment.pop("CMAKE_CXX_COMPILER", None)
+    environment["CMAKE_GENERATOR"] = "Visual Studio 17 2022"
+    environment["CMAKE_GENERATOR_PLATFORM"] = "x64"
+    environment["PATH"] = os.pathsep.join(
+        [str(vulkan_sdk / "Bin"), environment.get("PATH", "")]
+    )
 
 
 def _build_and_install_vulkan(git: str, vsdevcmd: Path | None = None, sdk: Path | None = None) -> None:
@@ -387,10 +400,6 @@ def _build_and_install_vulkan(git: str, vsdevcmd: Path | None = None, sdk: Path 
         wheel_dir = work / "w"
         wheel_dir.mkdir()
         environment = _build_environment(sdk)
-        if os.name == "nt":
-            environment["CMAKE_GENERATOR"] = "Visual Studio 17 2022"
-            environment["CMAKE_C_COMPILER"] = "cl"
-            environment["CMAKE_CXX_COMPILER"] = "cl"
         subprocess.run(
             [
                 git,
@@ -406,27 +415,6 @@ def _build_and_install_vulkan(git: str, vsdevcmd: Path | None = None, sdk: Path 
             check=True,
             env=environment,
         )
-        if os.name == "nt":
-            vulkan_cmake = (
-                source
-                / "whisper.cpp"
-                / "ggml"
-                / "src"
-                / "ggml-vulkan"
-                / "CMakeLists.txt"
-            )
-            cmake_text = vulkan_cmake.read_text(encoding="utf-8")
-            cl = _msvc_cl_without_spaces()
-            cl_value = cl.as_posix() if cl is not None else "cl"
-            cmake_text = cmake_text.replace(
-                "        CMAKE_ARGS -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/$<CONFIG>",
-                "        CMAKE_GENERATOR \"Visual Studio 17 2022\"\n"
-                f'        CMAKE_ARGS -DCMAKE_C_COMPILER="{cl_value}"\n'
-                f'                   -DCMAKE_CXX_COMPILER="{cl_value}"\n'
-                "                   -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/$<CONFIG>",
-                1,
-            )
-            vulkan_cmake.write_text(cmake_text, encoding="utf-8")
         pip_args = [
             sys.executable,
             "-m",
@@ -450,12 +438,24 @@ def _build_and_install_vulkan(git: str, vsdevcmd: Path | None = None, sdk: Path 
                 + "\r\n",
                 encoding="ascii",
             )
-            subprocess.run(
+            build_result = subprocess.run(
                 [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", str(build_script)],
-                check=True,
+                check=False,
                 cwd=source,
                 env=environment,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
             )
+            if build_result.returncode != 0:
+                output = (build_result.stdout or "") + "\\n" + (build_result.stderr or "")
+                tail = "\\n".join(output.splitlines()[-45:]).strip()
+                detail = f"\\nÚltimas líneas del compilador:\\n{tail}" if tail else ""
+                raise RuntimeError(
+                    f"La compilación de pywhispercpp/Vulkan terminó con código "
+                    f"{build_result.returncode}.{detail}"
+                )
         else:
             subprocess.run(
                 pip_args,
@@ -485,34 +485,56 @@ def _set_auto_mode(env_file: Path) -> bool:
     return True
 
 
+def _set_cpu_mode(env_file: Path) -> bool:
+    update_env_file(env_file, {"SINTIA_ASR_USE_GPU": "0"})
+    return True
+
+
+def _report_cpu_fallback(env_file: Path, reason: str) -> None:
+    try:
+        _set_cpu_mode(env_file)
+        config_note = 'Configuración guardada: SINTIA_ASR_USE_GPU="0".'
+    except OSError as error:
+        config_note = f"No pude guardar el modo CPU en la configuración ({error})."
+    print(
+        f"Vulkan no está disponible para Whisper. {config_note} "
+        f"Se continuará con CPU. Motivo: {reason}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def prepare_gpu(env_file: Path, offline: bool = False, no_system_packages: bool = False) -> int:
     system = platform.system()
     if system not in {"Windows", "Linux"}:
-        print(f"GPU para Whisper no está configurada en {system}; seguiré con CPU.")
+        _report_cpu_fallback(env_file, f"el sistema {system} no está soportado por este instalador")
         return 0
     try:
         devices = gpu_inventory()
     except (OSError, RuntimeError) as error:
-        print(f"No pude detectar GPU ({error}); Whisper seguirá usando CPU.", file=sys.stderr)
+        _report_cpu_fallback(env_file, f"falló la detección de adaptadores: {error}")
         return 0
     if not devices:
-        print("No detecté una GPU compatible; Whisper seguirá usando CPU.")
+        _report_cpu_fallback(env_file, "no se detectó ningún adaptador gráfico compatible")
         return 0
-    print("GPU detectada: " + ", ".join(devices))
+    print("Adaptador gráfico detectado: " + ", ".join(devices))
     installed_backends = _installed_gpu_backends()
     if installed_backends:
-        print("Whisper ya tiene backend GPU (" + ", ".join(installed_backends) + ").")
+        print("Backend GPU compilado y reconocido por Whisper: " + ", ".join(installed_backends) + ".")
         try:
             _set_auto_mode(env_file)
-            print("Whisper quedó en modo GPU automático.")
+            print(
+                'Whisper quedó en modo GPU automático. La inicialización efectiva '
+                'se confirmará al cargar el modelo.'
+            )
         except OSError as error:
-            print(f"No pude actualizar la configuración local ({error}).", file=sys.stderr)
+            _report_cpu_fallback(env_file, f"no pude guardar el modo GPU automático: {error}")
         return 0
     if offline:
-        print("Modo offline: no puedo descargar el backend Vulkan; seguiré con CPU.")
+        _report_cpu_fallback(env_file, "el instalador está en modo offline y no puede preparar Vulkan")
         return 0
     if not _confirm_install():
-        print("No se instalarán herramientas GPU; Whisper seguirá usando CPU.")
+        _report_cpu_fallback(env_file, "se omitió la instalación opcional de herramientas GPU")
         return 0
 
     try:
@@ -528,13 +550,14 @@ def prepare_gpu(env_file: Path, offline: bool = False, no_system_packages: bool 
         if not _has_gpu_backend(module_dir):
             raise RuntimeError("El wheel instalado no contiene el backend Vulkan.")
         _set_auto_mode(env_file)
-        print("Whisper quedó en modo GPU automático.")
-        print("Backend Vulkan instalado. La calibración de velocidad sigue disponible con --pc -p.")
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        print("Backend Vulkan compilado e instalado correctamente.")
         print(
-            f"No pude habilitar Vulkan ({error}); continuaré con Whisper en CPU.",
-            file=sys.stderr,
+            'Whisper quedó en modo GPU automático. La inicialización efectiva '
+            'se confirmará al cargar el modelo.'
         )
+        print("La calibración de velocidad sigue disponible con --pc -p.")
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        _report_cpu_fallback(env_file, str(error))
     return 0
 
 
