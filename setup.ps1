@@ -3,6 +3,12 @@
 # Whisper.cpp transcribe las frases completas; Vosk conserva la escucha continua y el respaldo.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'Continue'
+# Fuerza UTF-8 en la salida del instalador y en los procesos Python hijos.
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[Console]::OutputEncoding = $Utf8NoBom
+$OutputEncoding = $Utf8NoBom
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
 $SetupArgs = @($args | ForEach-Object { [string]$_ })
