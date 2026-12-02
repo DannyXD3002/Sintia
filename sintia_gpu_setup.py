@@ -488,7 +488,7 @@ def _build_and_install_vulkan(
             label="Clonar pywhispercpp y submódulos",
         )
         pip_args = [
-            sys.executable, "-m", "pip", "wheel", "--no-cache-dir",
+            sys.executable, "-m", "pip", "wheel", "-v", "--no-cache-dir",
             "--no-deps", "--wheel-dir", str(wheel_dir), str(source),
         ]
         if os.name == "nt":
