@@ -212,5 +212,45 @@ class GpuSetupTests(unittest.TestCase):
             self.assertIn("CODIGO DE SALIDA: 0", log)
 
 
+    def test_nested_vulkan_shader_project_inherits_visual_studio_generator(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cmake_file = (
+                root / "ggml" / "src" / "ggml-vulkan" / "CMakeLists.txt"
+            )
+            cmake_file.parent.mkdir(parents=True)
+            cmake_file.write_text(
+                "include(ExternalProject)\\n"
+                "ExternalProject_Add(\\n"
+                "    vulkan-shaders-gen\\n"
+                "    SOURCE_DIR ./vulkan-shaders\\n"
+                ")\\n",
+                encoding="utf-8",
+            )
+            log_path = root / "vulkan-build.log"
+
+            sintia_gpu_setup._patch_vulkan_shader_generator_cmake(root, log_path)
+            patched = cmake_file.read_text(encoding="utf-8")
+
+            self.assertIn('CMAKE_GENERATOR "${CMAKE_GENERATOR}"', patched)
+            self.assertIn(
+                'CMAKE_GENERATOR_PLATFORM "${CMAKE_GENERATOR_PLATFORM}"',
+                patched,
+            )
+            self.assertIn(
+                'CMAKE_GENERATOR_TOOLSET "${CMAKE_GENERATOR_TOOLSET}"',
+                patched,
+            )
+
+            # Running the patch twice must not duplicate the options.
+            sintia_gpu_setup._patch_vulkan_shader_generator_cmake(root, log_path)
+            self.assertEqual(
+                patched.count("CMAKE_GENERATOR_PLATFORM"),
+                cmake_file.read_text(encoding="utf-8").count(
+                    "CMAKE_GENERATOR_PLATFORM"
+                ),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
