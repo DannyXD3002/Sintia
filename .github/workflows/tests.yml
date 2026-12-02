@@ -1,4 +1,4 @@
-name: Sintia tests
+name: Sintia tests and Vulkan build
 
 on:
   push:
@@ -7,13 +7,71 @@ on:
 
 jobs:
   unit-tests:
+    name: Python unit tests (Ubuntu)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy
       - name: Compile Python modules
         run: python -m compileall -q .
       - name: Run unit tests
         run: python -m unittest discover -v -p 'test_*.py'
+
+  vulkan-linux-build:
+    name: Build Whisper.cpp with Vulkan (Ubuntu)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install Vulkan and native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            git \
+            libvulkan-dev \
+            glslc \
+            spirv-headers
+      - name: Show toolchain versions
+        run: |
+          cmake --version
+          c++ --version
+          glslc --version
+          pkg-config --modversion vulkan || true
+      - name: Clone pywhispercpp with submodules
+        run: |
+          git clone --depth 1 --branch v1.5.1 --recurse-submodules \
+            https://github.com/absadiki/pywhispercpp.git whispercpp-src
+      - name: Build pywhispercpp wheel with Vulkan enabled
+        env:
+          GGML_VULKAN: '1'
+          CMAKE_ARGS: '-DCMAKE_INSTALL_RPATH=$ORIGIN -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON'
+          CMAKE_BUILD_PARALLEL_LEVEL: '2'
+        run: |
+          mkdir -p wheelhouse
+          python -m pip install --upgrade pip
+          python -m pip wheel --no-cache-dir --no-deps \
+            --wheel-dir wheelhouse ./whispercpp-src
+      - name: Verify the compiled Vulkan backend
+        run: |
+          python -m pip install --no-deps wheelhouse/pywhispercpp-*.whl
+          python - <<'PY'
+          import _pywhispercpp
+
+          info = str(_pywhispercpp.whisper_print_system_info())
+          print(info)
+          if "VULKAN" not in info.upper():
+              raise SystemExit(
+                  "The wheel built, but Whisper.cpp does not report a Vulkan backend."
+              )
+          print("SUCCESS: Whisper.cpp reports a compiled Vulkan backend.")
+          PY
