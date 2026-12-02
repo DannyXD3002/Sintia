@@ -12,7 +12,7 @@ from sintia_smart_home import (
     HomeAssistantError,
     LightDevice,
 )
-from sintia_esp32 import Esp32Controller, Esp32Device, Esp32Error
+from sintia_esp32 import Esp32Controller, Esp32Device, Esp32Error, generate_esp32_token
 
 log = logging.getLogger("sintia")
 
@@ -219,9 +219,38 @@ class HomeAssistantSettingsWindow:
         tk.Label(esp32_card, text="Dirección local del ESP32", bg=CARD, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
         self.esp32_url_entry = self._entry(esp32_card)
         self.esp32_url_entry.insert(0, esp32_controller.connection[0])
-        tk.Label(esp32_card, text="Token local (32 caracteres o más)", bg=CARD, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(8, 0))
-        self.esp32_token_entry = self._entry(esp32_card, show="•")
+        tk.Label(
+            esp32_card,
+            text="Token local (32 caracteres o más)",
+            bg=CARD,
+            fg=MUTED,
+            font=("Segoe UI", 9),
+        ).pack(anchor="w", pady=(8, 0))
+        token_row = tk.Frame(esp32_card, bg=CARD)
+        token_row.pack(fill="x", pady=(4, 0))
+        self.esp32_token_entry = self._entry(
+            token_row,
+            show="•",
+            pack_options={"side": "left", "fill": "x", "expand": True, "padx": (0, 8)},
+        )
         self.esp32_token_entry.insert(0, esp32_controller.connection[1])
+        self.esp32_generate_token_button = self._button(
+            token_row,
+            "Generar y copiar token",
+            self._generate_esp32_token,
+        )
+        self.esp32_generate_token_button.pack(side="right")
+
+        tk.Label(
+            esp32_card,
+            text="El botón crea un token seguro y lo copia. Pégalo también en el secreto "
+                 "SECRET_SINTIA_LOCAL_TOKEN de Arduino IoT Cloud y vuelve a subir el sketch.",
+            bg=CARD,
+            fg=MUTED,
+            font=("Segoe UI", 8),
+            wraplength=660,
+            justify="left",
+        ).pack(anchor="w", pady=(6, 0))
 
         esp32_connect_row = tk.Frame(esp32_card, bg=CARD)
         esp32_connect_row.pack(fill="x", pady=(10, 0))
@@ -382,6 +411,7 @@ class HomeAssistantSettingsWindow:
         state = "disabled" if busy else "normal"
         for entry in (self.url_entry, self.token_entry, self.esp32_url_entry, self.esp32_token_entry):
             entry.configure(state=state)
+        self.esp32_generate_token_button.configure(state=state)
         for button in (
             self.connect_button,
             self.disconnect_button,
@@ -561,6 +591,25 @@ class HomeAssistantSettingsWindow:
                 iid=device.entity_id,
                 values=(device.name, device.entity_id),
             )
+
+    def _generate_esp32_token(self):
+        token = generate_esp32_token()
+        self.esp32_token_entry.delete(0, tk.END)
+        self.esp32_token_entry.insert(0, token)
+        try:
+            self.window.clipboard_clear()
+            self.window.clipboard_append(token)
+            self.window.update_idletasks()
+        except tk.TclError:
+            self._set_status(
+                "Token generado y colocado en el campo. No pude copiarlo al portapapeles.",
+                label=self.esp32_status_label,
+            )
+            return
+        self._set_status(
+            "Token generado y copiado. Pégalo en SECRET_SINTIA_LOCAL_TOKEN de Arduino IoT Cloud.",
+            label=self.esp32_status_label,
+        )
 
     def _discover_esp32(self):
         url = self.esp32_url_entry.get().strip()
