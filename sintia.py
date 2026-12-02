@@ -30,7 +30,8 @@ from sintia_audio import (
     pick_rate as _pick_rate,
     rms_level,
 )
-from sintia_memory import LocalMemory\nfrom sintia_model import (
+from sintia_memory import LocalMemory
+from sintia_model import (
     MAX_HISTORY,
     MAX_HISTORY_CHARS,
     ClaudeConversation,
@@ -379,7 +380,9 @@ def save_key(key: str) -> bool:
         tmp = ENV_FILE.with_suffix(".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
-            f.write("\n".join(lines) + "\n")
+            f.write("
+".join(lines) + "
+")
         os.replace(tmp, ENV_FILE)
         return True
     except (OSError, UnicodeError) as ex:
@@ -389,7 +392,8 @@ def save_key(key: str) -> bool:
 
 # --------------------------------------------------------- Frases al vuelo
 _ABBREV = {"sr", "sra", "srta", "dr", "dra", "lic", "ing", "prof", "etc", "av", "tel", "núm", "pág"}
-_BOUNDARY = re.compile(r"[.!?…]+[\"')»”]*\s+|\s*\n+\s*")
+_BOUNDARY = re.compile(r"[.!?…]+[\"')»”]*\s+|\s*
++\s*")
 
 
 
@@ -439,7 +443,8 @@ class SintiaApp:
         self.conversation: ClaudeConversation | None = None
         self.voice: Voice | None = None
         self.history = load_history() if REMEMBER else []
-        self.memory_store = LocalMemory(DATA_DIR / "memory.sqlite3", enabled=REMEMBER)\n        self.smart_home = HomeAssistantController(DATA_DIR / "home_assistant.json")
+        self.memory_store = LocalMemory(DATA_DIR / "memory.sqlite3", enabled=REMEMBER)
+        self.smart_home = HomeAssistantController(DATA_DIR / "home_assistant.json")
         self.esp32 = Esp32Controller(DATA_DIR / "esp32_lan.json")
         self.settings_window = None
 
@@ -592,8 +597,10 @@ class SintiaApp:
             self.set_state("idle", "Para preguntas generales, instala las dependencias de Sintia.")
             return
         from tkinter import simpledialog
-        msg = ("La clave de API no funcionó.\nPega una válida (empieza con sk-ant-):" if invalid
-               else "No encuentro la clave de API.\nPégala aquí (empieza con sk-ant-):")
+        msg = ("La clave de API no funcionó.
+Pega una válida (empieza con sk-ant-):" if invalid
+               else "No encuentro la clave de API.
+Pégala aquí (empieza con sk-ant-):")
         key = (simpledialog.askstring("Sintia · clave de API", msg, show="*", parent=self.root) or "").strip()
         if not key:
             self.retry_text = None
@@ -1042,7 +1049,8 @@ def run_doctor(ping: bool = False) -> int:
         fails += state == "fail"
         print(f"  {mark} {label}" + (f" — {detail}" if detail else ""))
 
-    print(f"Sintia {APP_VERSION} · diagnóstico (Python {platform.python_version()}, {APP_DIR})\n")
+    print(f"Sintia {APP_VERSION} · diagnóstico (Python {platform.python_version()}, {APP_DIR})
+")
 
     row("ok" if sys.prefix != sys.base_prefix else "warn", "Entorno virtual",
         sys.prefix if sys.prefix != sys.base_prefix else "no estás en el venv: usa ./venv/bin/python sintia.py")
@@ -1183,7 +1191,8 @@ def run_doctor(ping: bool = False) -> int:
         except Exception as ex:  # noqa: BLE001
             row("fail", "Llamada de prueba a Claude", friendly_error(ex))
 
-    print("\n" + ("Todo listo." if not fails else f"{fails} problema(s) por resolver."))
+    print("
+" + ("Todo listo." if not fails else f"{fails} problema(s) por resolver."))
     return 1 if fails else 0
 
 
@@ -1229,7 +1238,9 @@ def main():
             from tkinter import messagebox
             messagebox.showerror(
                 "No se pudo iniciar Sintia",
-                f"{ex}\n\nRegistro de errores: {LOG_FILE}",
+                f"{ex}
+
+Registro de errores: {LOG_FILE}",
                 parent=root,
             )
         return 1
