@@ -185,5 +185,32 @@ class GpuSetupTests(unittest.TestCase):
             self.assertEqual(sintia_gpu_setup._installed_gpu_backends(), [])
 
 
+    def test_build_step_persists_command_stdout_and_stderr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log_path = root / "logs" / "vulkan-build.log"
+            completed = __import__("subprocess").CompletedProcess(
+                args=["cmake", "--build", "."],
+                returncode=0,
+                stdout="Vulkan shader target built",
+                stderr="compiler diagnostic",
+            )
+            with patch.object(sintia_gpu_setup.subprocess, "run", return_value=completed):
+                sintia_gpu_setup._run_build_step(
+                    ["cmake", "--build", "."],
+                    log_path=log_path,
+                    cwd=root,
+                    environment={"GGML_VULKAN": "1"},
+                    label="test CMake build",
+                )
+
+            log = log_path.read_text(encoding="utf-8")
+            self.assertIn("COMANDO:", log)
+            self.assertIn("cmake --build .", log)
+            self.assertIn("Vulkan shader target built", log)
+            self.assertIn("compiler diagnostic", log)
+            self.assertIn("CODIGO DE SALIDA: 0", log)
+
+
 if __name__ == "__main__":
     unittest.main()
