@@ -440,7 +440,7 @@ def _patch_vulkan_shader_generator_cmake(
         log_path,
         "PATCH CMAKE APLICADO",
         "vulkan-shaders-gen recibirá CMAKE_GENERATOR y "
-        "CMAKE_GENERATOR_PLATFORM del proyecto principal.",
+        "CMAKE_GENERATOR_PLATFORM y CMAKE_GENERATOR_TOOLSET del proyecto principal.",
     )
 
 def _append_build_log(log_path: Path, title: str, output: str = "") -> None:
