@@ -537,7 +537,7 @@ def _vulkan_work_directory() -> Path:
         return Path(configured).expanduser()
     if platform.system() == "Windows":
         drive = os.environ.get("SystemDrive", "C:")
-        return Path(drive + r"\\SintiaBuild")
+        return Path(drive + r"\SintiaBuild")
     return Path(__file__).resolve().parent / ".build" / "vulkan"
 
 
