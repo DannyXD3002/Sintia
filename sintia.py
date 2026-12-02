@@ -51,6 +51,7 @@ from sintia_smart_home import (
 )
 from sintia_esp32 import Esp32Controller, Esp32Error, parse_esp32_command
 from sintia_benchmark import gpu_backend_names, gpu_inventory
+from sintia_gpu import load_whisper_with_gpu_policy
 
 # Las dependencias se importan con cuidado: si alguna falta, la app (o --doctor)
 # explica qué hace falta en vez de morir con un traceback.
@@ -157,24 +158,6 @@ def _whisper_gpu_setting() -> bool | None:
     return None
 
 
-def _whisper_context_params(use_gpu: bool | None) -> dict | None:
-    return None if use_gpu is None else {"use_gpu": use_gpu}
-
-
-def _load_whisper_model(model_class: type, model_path: Path, options: dict, use_gpu: bool | None):
-    model_options = dict(options)
-    context_params = _whisper_context_params(use_gpu)
-    if context_params is not None:
-        model_options["context_params"] = context_params
-    try:
-        return model_class(str(model_path), **model_options)
-    except Exception as gpu_error:
-        if use_gpu is False:
-            raise
-        mode = "GPU" if use_gpu is True else "automático"
-        log.warning("No pude cargar Whisper en modo %s; reintentaré en CPU: %s", mode, gpu_error)
-        model_options["context_params"] = {"use_gpu": False}
-        return model_class(str(model_path), **model_options)
 
 
 # ----------------------------------------------------------------- Config
@@ -550,13 +533,48 @@ class SintiaApp:
                             "print_progress": False,
                             "print_realtime": False,
                         }
-                        self.whisper = _load_whisper_model(
+                        try:
+                            import _pywhispercpp
+                            whisper_system_info = str(_pywhispercpp.whisper_print_system_info())
+                            whisper_gpu_backends = gpu_backend_names(
+                                whisper_system_info,
+                                Path(_pywhispercpp.__file__).parent,
+                            )
+                        except (ImportError, OSError, RuntimeError) as gpu_probe_error:
+                            whisper_gpu_backends = []
+                            log.warning("No pude consultar los backends GPU de Whisper: %s", gpu_probe_error)
+
+                        gpu_result = load_whisper_with_gpu_policy(
                             WhisperCppModel,
                             WHISPER_MODEL_PATH,
                             whisper_options,
-                            WHISPER_USE_GPU,
+                            requested_gpu=WHISPER_USE_GPU,
+                            available_backends=whisper_gpu_backends,
                         )
-                        log.info("Whisper.cpp activo: %s (%s hilos)", WHISPER_MODEL_PATH.name, WHISPER_THREADS)
+                        self.whisper = gpu_result.model
+                        self.whisper_gpu_status = gpu_result.status
+                        if gpu_result.using_gpu:
+                            log.info(
+                                "Whisper.cpp cargado con backend GPU %s. "
+                                "El motor no expone telemetría fiable para confirmar cada operación.",
+                                ", ".join(whisper_gpu_backends),
+                            )
+                        elif gpu_result.fallback_reason:
+                            log.warning(
+                                "Whisper.cpp quedó en CPU. GPU solicitada=%s; backends disponibles=%s. Motivo: %s",
+                                WHISPER_USE_GPU,
+                                ", ".join(whisper_gpu_backends) or "ninguno",
+                                gpu_result.fallback_reason,
+                            )
+                            self.set_state("thinking", "GPU no disponible para Whisper; usando CPU…")
+                        else:
+                            log.info("Whisper.cpp cargado en CPU por configuración.")
+                        log.info(
+                            "Whisper.cpp activo: %s (%s hilos; %s)",
+                            WHISPER_MODEL_PATH.name,
+                            WHISPER_THREADS,
+                            "GPU" if gpu_result.using_gpu else "CPU",
+                        )
                     except Exception as whisper_ex:  # noqa: BLE001
                         log.exception("No pude cargar Whisper; usaré Vosk: %s", whisper_ex)
         except Exception as ex:  # noqa: BLE001
