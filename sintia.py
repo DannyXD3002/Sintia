@@ -380,9 +380,7 @@ def save_key(key: str) -> bool:
         tmp = ENV_FILE.with_suffix(".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
-            f.write("
-".join(lines) + "
-")
+            f.write("\n".join(lines) + "\n")
         os.replace(tmp, ENV_FILE)
         return True
     except (OSError, UnicodeError) as ex:
@@ -392,8 +390,7 @@ def save_key(key: str) -> bool:
 
 # --------------------------------------------------------- Frases al vuelo
 _ABBREV = {"sr", "sra", "srta", "dr", "dra", "lic", "ing", "prof", "etc", "av", "tel", "núm", "pág"}
-_BOUNDARY = re.compile(r"[.!?…]+[\"')»”]*\s+|\s*
-+\s*")
+_BOUNDARY = re.compile(r"[.!?…]+[\"')»”]*\s+|\s*\\n+\s*")
 
 
 
@@ -597,10 +594,8 @@ class SintiaApp:
             self.set_state("idle", "Para preguntas generales, instala las dependencias de Sintia.")
             return
         from tkinter import simpledialog
-        msg = ("La clave de API no funcionó.
-Pega una válida (empieza con sk-ant-):" if invalid
-               else "No encuentro la clave de API.
-Pégala aquí (empieza con sk-ant-):")
+        msg = ("La clave de API no funcionó.\nPega una válida (empieza con sk-ant-):" if invalid
+               else "No encuentro la clave de API.\nPégala aquí (empieza con sk-ant-):")
         key = (simpledialog.askstring("Sintia · clave de API", msg, show="*", parent=self.root) or "").strip()
         if not key:
             self.retry_text = None
@@ -1049,8 +1044,7 @@ def run_doctor(ping: bool = False) -> int:
         fails += state == "fail"
         print(f"  {mark} {label}" + (f" — {detail}" if detail else ""))
 
-    print(f"Sintia {APP_VERSION} · diagnóstico (Python {platform.python_version()}, {APP_DIR})
-")
+    print(f"Sintia {APP_VERSION} · diagnóstico (Python {platform.python_version()}, {APP_DIR})\n")
 
     row("ok" if sys.prefix != sys.base_prefix else "warn", "Entorno virtual",
         sys.prefix if sys.prefix != sys.base_prefix else "no estás en el venv: usa ./venv/bin/python sintia.py")
@@ -1191,8 +1185,7 @@ def run_doctor(ping: bool = False) -> int:
         except Exception as ex:  # noqa: BLE001
             row("fail", "Llamada de prueba a Claude", friendly_error(ex))
 
-    print("
-" + ("Todo listo." if not fails else f"{fails} problema(s) por resolver."))
+    print("\n" + ("Todo listo." if not fails else f"{fails} problema(s) por resolver."))
     return 1 if fails else 0
 
 
@@ -1238,9 +1231,7 @@ def main():
             from tkinter import messagebox
             messagebox.showerror(
                 "No se pudo iniciar Sintia",
-                f"{ex}
-
-Registro de errores: {LOG_FILE}",
+                f"{ex}\n\nRegistro de errores: {LOG_FILE}",
                 parent=root,
             )
         return 1
