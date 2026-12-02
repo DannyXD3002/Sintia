@@ -513,19 +513,20 @@ def _build_and_install_vulkan(
         log_path = Path(__file__).resolve().parent / "logs" / "vulkan-build.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text(
-        "Registro de compilación Whisper.cpp + Vulkan para Sintia\n"
-        f"Plataforma: {platform.platform()}\nPython: {sys.version}\n",
+        "Registro de compilación Whisper.cpp + Vulkan para Sintia\\n"
+        f"Plataforma: {platform.platform()}\\nPython: {sys.version}\\n",
         encoding="utf-8",
     )
     _append_build_log(
         log_path,
         f"INICIO DE COMPILACION: {platform.system()}",
-        f"Fuente: {PYWHISPERCPP_SOURCE}\nVersión: {PYWHISPERCPP_TAG}",
+        f"Fuente: {PYWHISPERCPP_SOURCE}\\nVersión: {PYWHISPERCPP_TAG}",
     )
 
-    # Keep source and intermediate build files outside %TEMP%. MSBuild
-    # emits MSB8029 when its output/intermediate directories live there.
+    # Keep source and MSBuild intermediate/output directories outside %TEMP%.
+    # MSBuild emits MSB8029 when those directories live under the temp folder.
     work = Path(__file__).resolve().parent / ".build" / "vulkan"
+    work.mkdir(parents=True, exist_ok=True)
     source = work / "source"
     wheel_dir = work / "wheels"
     if source.exists():
@@ -533,57 +534,66 @@ def _build_and_install_vulkan(
     if wheel_dir.exists():
         shutil.rmtree(wheel_dir)
     wheel_dir.mkdir(parents=True, exist_ok=True)
+
     environment = _build_environment(sdk)
     _run_build_step(
+        [
+            git, "clone", "--depth", "1", "--branch", PYWHISPERCPP_TAG,
+            "--recurse-submodules", PYWHISPERCPP_SOURCE, str(source),
+        ],
+        log_path=log_path,
+        cwd=work,
+        environment=environment,
+        label="Clonar pywhispercpp y submódulos",
+    )
+
+    # ggml's ExternalProject_Add otherwise redetects a generator for the
+    # vulkan-shaders-gen sub-build. Forward the selected VS generator/platform.
+    _patch_vulkan_shader_generator_cmake(source / "whisper.cpp", log_path)
+
+    pip_args = [
+        sys.executable, "-m", "pip", "wheel", "-v", "--no-cache-dir",
+        "--no-deps", "--wheel-dir", str(wheel_dir), str(source),
+    ]
+    if os.name == "nt":
+        if vsdevcmd is None:
+            raise RuntimeError(
+                f"No encontré VsDevCmd.bat para compilar con MSVC. Registro: {log_path}"
+            )
+        build_script = work / "build-whisper.bat"
+        build_script.write_text(
+            "@echo off\\r\\n"
+            "set PYTHONUTF8=1\\r\\n"
+            "set PYTHONIOENCODING=utf-8\\r\\n"
+            f'call "{vsdevcmd}" -arch=x64 -host_arch=x64\\r\\n'
+            "if errorlevel 1 exit /b %errorlevel%\\r\\n"
+            + subprocess.list2cmdline(pip_args)
+            + "\\r\\n",
+            encoding="ascii",
+        )
+        _append_build_log(
+            log_path,
+            "SCRIPT build-whisper.bat",
+            build_script.read_text(encoding="ascii"),
+        )
+        _run_build_step(
             [
-                git, "clone", "--depth", "1", "--branch", PYWHISPERCPP_TAG,
-                "--recurse-submodules", PYWHISPERCPP_SOURCE, str(source),
+                os.environ.get("COMSPEC", "cmd.exe"),
+                "/d", "/c", str(build_script),
             ],
-            log_path=log_path, cwd=work, environment=environment,
-            label="Clonar pywhispercpp y submódulos",
+            log_path=log_path,
+            cwd=source,
+            environment=environment,
+            label="Compilar wheel con MSVC y Vulkan",
         )
-        _patch_vulkan_shader_generator_cmake(
-            source / "whisper.cpp", log_path
+    else:
+        _run_build_step(
+            pip_args,
+            log_path=log_path,
+            cwd=source,
+            environment=environment,
+            label="Compilar wheel con CMake y Vulkan",
         )
-        pip_args = [
-            sys.executable, "-m", "pip", "wheel", "-v", "--no-cache-dir",
-            "--no-deps", "--wheel-dir", str(wheel_dir), str(source),
-        ]
-        if os.name == "nt":
-            if vsdevcmd is None:
-                raise RuntimeError(
-                    f"No encontré VsDevCmd.bat para compilar con MSVC. Registro: {log_path}"
-                )
-            build_script = work / "build-whisper.bat"
-            build_script.write_text(
-                "@echo off\r\n"
-                "set PYTHONUTF8=1\r\n"
-                "set PYTHONIOENCODING=utf-8\r\n"
-                f'call "{vsdevcmd}" -arch=x64 -host_arch=x64\r\n'
-                "if errorlevel 1 exit /b %errorlevel%\r\n"
-                + subprocess.list2cmdline(pip_args)
-                + "\r\n",
-                encoding="ascii",
-            )
-            _append_build_log(
-                log_path,
-                "SCRIPT build-whisper.bat",
-                build_script.read_text(encoding="ascii"),
-            )
-            _run_build_step(
-                [
-                    os.environ.get("COMSPEC", "cmd.exe"),
-                    "/d", "/c", str(build_script),
-                ],
-                log_path=log_path, cwd=source, environment=environment,
-                label="Compilar wheel con MSVC y Vulkan",
-            )
-        else:
-            _run_build_step(
-                pip_args,
-                log_path=log_path, cwd=source, environment=environment,
-                label="Compilar wheel con CMake y Vulkan",
-            )
 
     wheels = list(wheel_dir.glob("pywhispercpp*.whl"))
     if len(wheels) != 1:
@@ -595,7 +605,9 @@ def _build_and_install_vulkan(
             sys.executable, "-m", "pip", "install",
             "--force-reinstall", "--no-deps", str(wheels[0]),
         ],
-        log_path=log_path, cwd=work, environment=environment,
+        log_path=log_path,
+        cwd=work,
+        environment=environment,
         label="Instalar wheel Vulkan compilado",
     )
     _append_build_log(log_path, "FIN", "Compilación e instalación completadas.")
