@@ -422,11 +422,11 @@ def _patch_vulkan_shader_generator_cmake(
         )
         return
 
-    pattern = r"(ExternalProject_Add\\(\\s*vulkan-shaders-gen\\s*)"
+    pattern = r"(ExternalProject_Add\(\s*vulkan-shaders-gen\s*)"
     replacement = (
-        r"\\1"
+        r"\1"
         'CMAKE_GENERATOR "${CMAKE_GENERATOR}"\\n'
-        '    CMAKE_GENERATOR_PLATFORM "${CMAKE_GENERATOR_PLATFORM}"\\n'
+        '    CMAKE_GENERATOR_PLATFORM "${CMAKE_GENERATOR_PLATFORM}"\n'
     )
     patched, count = re.subn(pattern, replacement, original, count=1)
     if count != 1:
@@ -434,7 +434,7 @@ def _patch_vulkan_shader_generator_cmake(
             "No pude localizar ExternalProject_Add(vulkan-shaders-gen); "
             "la versión de ggml cambió y no aplicaré un parche ambiguo."
         )
-    cmake_file.write_text(patched, encoding="utf-8", newline="\\n")
+    cmake_file.write_text(patched, encoding="utf-8", newline="\n")
     _append_build_log(
         log_path,
         "PATCH CMAKE APLICADO",
