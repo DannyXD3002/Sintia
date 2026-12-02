@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -393,6 +394,54 @@ def _configure_windows_build_environment(
     )
 
 
+
+def _patch_vulkan_shader_generator_cmake(
+    whisper_source: Path, log_path: Path
+) -> None:
+    """Forward the parent Visual Studio generator to ggml's nested project.
+
+    ggml builds vulkan-shaders-gen with ExternalProject_Add. Some CMake/MSVC
+    combinations fail to rediscover the compiler in that nested configure.
+    ExternalProject supports explicit CMAKE_GENERATOR and
+    CMAKE_GENERATOR_PLATFORM options, which are inherited from this parent
+    configure and avoid relying on a second generator autodetection.
+    """
+    cmake_file = (
+        whisper_source / "ggml" / "src" / "ggml-vulkan" / "CMakeLists.txt"
+    )
+    if not cmake_file.is_file():
+        raise RuntimeError(
+            "No encontré el CMakeLists de ggml-vulkan en el submódulo whisper.cpp."
+        )
+    original = cmake_file.read_text(encoding="utf-8")
+    if "CMAKE_GENERATOR_PLATFORM" in original and "vulkan-shaders-gen" in original:
+        _append_build_log(
+            log_path,
+            "PATCH CMAKE",
+            "El subproyecto ya declara explícitamente el generador y la plataforma.",
+        )
+        return
+
+    pattern = r"(ExternalProject_Add\\(\\s*vulkan-shaders-gen\\s*)"
+    replacement = (
+        r"\\1"
+        'CMAKE_GENERATOR "${CMAKE_GENERATOR}"\\n'
+        '    CMAKE_GENERATOR_PLATFORM "${CMAKE_GENERATOR_PLATFORM}"\\n'
+    )
+    patched, count = re.subn(pattern, replacement, original, count=1)
+    if count != 1:
+        raise RuntimeError(
+            "No pude localizar ExternalProject_Add(vulkan-shaders-gen); "
+            "la versión de ggml cambió y no aplicaré un parche ambiguo."
+        )
+    cmake_file.write_text(patched, encoding="utf-8", newline="\\n")
+    _append_build_log(
+        log_path,
+        "PATCH CMAKE APLICADO",
+        "vulkan-shaders-gen recibirá CMAKE_GENERATOR y "
+        "CMAKE_GENERATOR_PLATFORM del proyecto principal.",
+    )
+
 def _append_build_log(log_path: Path, title: str, output: str = "") -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8", errors="replace") as log:
@@ -473,19 +522,27 @@ def _build_and_install_vulkan(
         f"Fuente: {PYWHISPERCPP_SOURCE}\nVersión: {PYWHISPERCPP_TAG}",
     )
 
-    with tempfile.TemporaryDirectory(prefix="sv", dir=tempfile.gettempdir()) as temporary:
-        work = Path(temporary)
-        source = work / "p"
-        wheel_dir = work / "w"
-        wheel_dir.mkdir()
-        environment = _build_environment(sdk)
-        _run_build_step(
+    # Keep source and intermediate build files outside %TEMP%. MSBuild
+    # emits MSB8029 when its output/intermediate directories live there.
+    work = Path(__file__).resolve().parent / ".build" / "vulkan"
+    source = work / "source"
+    wheel_dir = work / "wheels"
+    if source.exists():
+        shutil.rmtree(source)
+    if wheel_dir.exists():
+        shutil.rmtree(wheel_dir)
+    wheel_dir.mkdir(parents=True, exist_ok=True)
+    environment = _build_environment(sdk)
+    _run_build_step(
             [
                 git, "clone", "--depth", "1", "--branch", PYWHISPERCPP_TAG,
                 "--recurse-submodules", PYWHISPERCPP_SOURCE, str(source),
             ],
             log_path=log_path, cwd=work, environment=environment,
             label="Clonar pywhispercpp y submódulos",
+        )
+        _patch_vulkan_shader_generator_cmake(
+            source / "whisper.cpp", log_path
         )
         pip_args = [
             sys.executable, "-m", "pip", "wheel", "-v", "--no-cache-dir",
@@ -527,19 +584,19 @@ def _build_and_install_vulkan(
                 label="Compilar wheel con CMake y Vulkan",
             )
 
-        wheels = list(wheel_dir.glob("pywhispercpp*.whl"))
-        if len(wheels) != 1:
-            raise RuntimeError(
-                f"La compilación no produjo exactamente un wheel. Registro: {log_path}"
-            )
-        _run_build_step(
-            [
-                sys.executable, "-m", "pip", "install",
-                "--force-reinstall", "--no-deps", str(wheels[0]),
-            ],
-            log_path=log_path, cwd=work, environment=environment,
-            label="Instalar wheel Vulkan compilado",
+    wheels = list(wheel_dir.glob("pywhispercpp*.whl"))
+    if len(wheels) != 1:
+        raise RuntimeError(
+            f"La compilación no produjo exactamente un wheel. Registro: {log_path}"
         )
+    _run_build_step(
+        [
+            sys.executable, "-m", "pip", "install",
+            "--force-reinstall", "--no-deps", str(wheels[0]),
+        ],
+        log_path=log_path, cwd=work, environment=environment,
+        label="Instalar wheel Vulkan compilado",
+    )
     _append_build_log(log_path, "FIN", "Compilación e instalación completadas.")
 
 def _set_auto_mode(env_file: Path) -> bool:
