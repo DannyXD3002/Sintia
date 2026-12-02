@@ -390,7 +390,7 @@ def save_key(key: str) -> bool:
 
 # --------------------------------------------------------- Frases al vuelo
 _ABBREV = {"sr", "sra", "srta", "dr", "dra", "lic", "ing", "prof", "etc", "av", "tel", "núm", "pág"}
-_BOUNDARY = re.compile(r"[.!?…]+[\"')»”]*\s+|\s*\\n+\s*")
+_BOUNDARY = re.compile(r"[.!?…]+[\"')»”]*\s+|\s*\n+\s*")
 
 
 
