@@ -568,7 +568,12 @@ class SintiaApp:
                             )
                             self.set_state("thinking", "GPU no disponible para Whisper; usando CPU…")
                         else:
-                            log.info("Whisper.cpp cargado en CPU por configuración.")
+                            if gpu_result.status == "cpu_backend_unavailable":
+                                log.info(
+                                    "Whisper.cpp cargado en CPU: esta compilación no ofrece backend GPU."
+                                )
+                            else:
+                                log.info("Whisper.cpp cargado en CPU por configuración.")
                         log.info(
                             "Whisper.cpp activo: %s (%s hilos; %s)",
                             WHISPER_MODEL_PATH.name,
