@@ -513,14 +513,14 @@ def _build_and_install_vulkan(
         log_path = Path(__file__).resolve().parent / "logs" / "vulkan-build.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text(
-        "Registro de compilación Whisper.cpp + Vulkan para Sintia\\n"
-        f"Plataforma: {platform.platform()}\\nPython: {sys.version}\\n",
+        "Registro de compilación Whisper.cpp + Vulkan para Sintia\n"
+        f"Plataforma: {platform.platform()}\nPython: {sys.version}\n",
         encoding="utf-8",
     )
     _append_build_log(
         log_path,
         f"INICIO DE COMPILACION: {platform.system()}",
-        f"Fuente: {PYWHISPERCPP_SOURCE}\\nVersión: {PYWHISPERCPP_TAG}",
+        f"Fuente: {PYWHISPERCPP_SOURCE}\nVersión: {PYWHISPERCPP_TAG}",
     )
 
     # Keep source and MSBuild intermediate/output directories outside %TEMP%.
@@ -562,13 +562,13 @@ def _build_and_install_vulkan(
             )
         build_script = work / "build-whisper.bat"
         build_script.write_text(
-            "@echo off\\r\\n"
-            "set PYTHONUTF8=1\\r\\n"
-            "set PYTHONIOENCODING=utf-8\\r\\n"
-            f'call "{vsdevcmd}" -arch=x64 -host_arch=x64\\r\\n'
-            "if errorlevel 1 exit /b %errorlevel%\\r\\n"
+            "@echo off\r\n"
+            "set PYTHONUTF8=1\r\n"
+            "set PYTHONIOENCODING=utf-8\r\n"
+            f'call "{vsdevcmd}" -arch=x64 -host_arch=x64\r\n'
+            "if errorlevel 1 exit /b %errorlevel%\r\n"
             + subprocess.list2cmdline(pip_args)
-            + "\\r\\n",
+            + "\r\n",
             encoding="ascii",
         )
         _append_build_log(
