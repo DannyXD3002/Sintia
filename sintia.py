@@ -1125,12 +1125,12 @@ def run_doctor(ping: bool = False) -> int:
             row("warn", "Backend GPU de Whisper", f"no pude consultar el motor: {ex}")
         else:
             if gpu_backends:
-                row("ok", "Backend GPU de Whisper", ", ".join(gpu_backends))
+                row("ok", "Backend GPU compilado en Whisper", ", ".join(gpu_backends) + "; inicialización pendiente de comprobar al cargar el modelo")
             else:
                 row(
                     "warn",
-                    "Backend GPU de Whisper",
-                    "esta compilación de pywhispercpp es CPU-only; detecta la GPU, pero no puede usarla",
+                    "Backend GPU compilado en Whisper",
+                    "esta compilación de pywhispercpp es CPU-only; detectar una GPU no significa que Whisper pueda usarla",
                 )
 
     # Reconocimiento de voz
@@ -1144,8 +1144,17 @@ def run_doctor(ping: bool = False) -> int:
         row("fail", "Modelo Vosk", f"no está o está incompleto en {VOSK_MODEL_DIR} → ejecuta el instalador de tu sistema")
     if WHISPER_MODEL_PATH:
         if WHISPER_MODEL_PATH.is_file() and WhisperCppModel is not None and np is not None:
-            gpu_mode = "GPU" if WHISPER_USE_GPU else "CPU" if WHISPER_USE_GPU is False else "automático"
-            row("ok", "Whisper.cpp", f"{WHISPER_MODEL_PATH.name}; {WHISPER_THREADS} hilos; {gpu_mode}")
+            gpu_mode = (
+                "GPU solicitada" if WHISPER_USE_GPU is True
+                else "CPU forzada" if WHISPER_USE_GPU is False
+                else "selección automática"
+            )
+            row(
+                "ok",
+                "Whisper.cpp",
+                f"{WHISPER_MODEL_PATH.name}; {WHISPER_THREADS} hilos; preferencia: {gpu_mode}. "
+                "El uso GPU real solo se evalúa al cargar el modelo.",
+            )
         elif not WHISPER_MODEL_PATH.is_file():
             row("warn", "Whisper.cpp", f"modelo no encontrado: {WHISPER_MODEL_PATH}; Sintia usará Vosk")
         else:
