@@ -115,7 +115,11 @@ class GpuSetupTests(unittest.TestCase):
 
         self.assertNotIn("ANTHROPIC_API_KEY", environment)
         self.assertNotIn("SINTIA_SETUP_GPU_CHOICE", environment)
-        self.assertNotIn("CMAKE_GENERATOR", environment)
+        if os.name == "nt":
+            self.assertEqual(environment["CMAKE_GENERATOR"], "Visual Studio 17 2022")
+            self.assertEqual(environment["CMAKE_GENERATOR_PLATFORM"], "x64")
+        else:
+            self.assertNotIn("CMAKE_GENERATOR", environment)
         self.assertEqual(environment["PIP_INDEX_URL"], "https://example.invalid/simple")
         if sintia_gpu_setup.sys.platform.startswith("linux"):
             self.assertIn("-DCMAKE_INSTALL_RPATH=$ORIGIN", environment["CMAKE_ARGS"])
