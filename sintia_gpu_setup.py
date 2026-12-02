@@ -415,26 +415,26 @@ def _patch_vulkan_shader_generator_cmake(
         )
         return
 
-    marker = "    ExternalProject_Add(\\n        vulkan-shaders-gen"
+    marker = "    ExternalProject_Add(\n        vulkan-shaders-gen"
     replacement = (
-        "    # Sintia: propagate the selected Visual Studio installation and toolchain.\\n"
-        "    set(SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN\\n"
-        "        CMAKE_GENERATOR \\"${CMAKE_GENERATOR}\\"\\n"
-        "    )\\n"
-        "    if(CMAKE_GENERATOR_PLATFORM)\\n"
-        "        list(APPEND SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN\\n"
-        "            CMAKE_GENERATOR_PLATFORM \\"${CMAKE_GENERATOR_PLATFORM}\\" )\\n"
-        "    endif()\\n"
-        "    if(CMAKE_GENERATOR_TOOLSET)\\n"
-        "        list(APPEND SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN\\n"
-        "            CMAKE_GENERATOR_TOOLSET \\"${CMAKE_GENERATOR_TOOLSET}\\" )\\n"
-        "    endif()\\n"
-        "    if(CMAKE_GENERATOR_INSTANCE)\\n"
-        "        list(APPEND SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN\\n"
-        "            CMAKE_GENERATOR_INSTANCE \\"${CMAKE_GENERATOR_INSTANCE}\\" )\\n"
-        "    endif()\\n"
-        "    ExternalProject_Add(\\n"
-        "        vulkan-shaders-gen\\n"
+        "    # Sintia: propagate the selected Visual Studio installation and toolchain.\n"
+        "    set(SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN\n"
+        "        CMAKE_GENERATOR \"${CMAKE_GENERATOR}\"\n"
+        "    )\n"
+        "    if(CMAKE_GENERATOR_PLATFORM)\n"
+        "        list(APPEND SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN\n"
+        "            CMAKE_GENERATOR_PLATFORM \"${CMAKE_GENERATOR_PLATFORM}\" )\n"
+        "    endif()\n"
+        "    if(CMAKE_GENERATOR_TOOLSET)\n"
+        "        list(APPEND SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN\n"
+        "            CMAKE_GENERATOR_TOOLSET \"${CMAKE_GENERATOR_TOOLSET}\" )\n"
+        "    endif()\n"
+        "    if(CMAKE_GENERATOR_INSTANCE)\n"
+        "        list(APPEND SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN\n"
+        "            CMAKE_GENERATOR_INSTANCE \"${CMAKE_GENERATOR_INSTANCE}\" )\n"
+        "    endif()\n"
+        "    ExternalProject_Add(\n"
+        "        vulkan-shaders-gen\n"
         "        ${SINTIA_VULKAN_SHADER_GEN_TOOLCHAIN}"
     )
     if marker not in original:
@@ -444,16 +444,16 @@ def _patch_vulkan_shader_generator_cmake(
         )
     patched = original.replace(marker, replacement, 1)
     cmake_args_marker = (
-        "        CMAKE_ARGS -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/$<CONFIG>\\n"
-        "                   -DCMAKE_INSTALL_BINDIR=.\\n"
-        "                   -DCMAKE_BUILD_TYPE=$<CONFIG>\\n"
+        "        CMAKE_ARGS -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/$<CONFIG>\n"
+        "                   -DCMAKE_INSTALL_BINDIR=.\n"
+        "                   -DCMAKE_BUILD_TYPE=$<CONFIG>\n"
     )
     cmake_args_replacement = (
-        "        CMAKE_ARGS -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/$<CONFIG>\\n"
-        "                   -DCMAKE_INSTALL_BINDIR=.\\n"
-        "                   -DCMAKE_BUILD_TYPE=$<CONFIG>\\n"
-        "                   -DCMAKE_C_COMPILER:FILEPATH=${CMAKE_C_COMPILER}\\n"
-        "                   -DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER}\\n"
+        "        CMAKE_ARGS -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/$<CONFIG>\n"
+        "                   -DCMAKE_INSTALL_BINDIR=.\n"
+        "                   -DCMAKE_BUILD_TYPE=$<CONFIG>\n"
+        "                   -DCMAKE_C_COMPILER:FILEPATH=${CMAKE_C_COMPILER}\n"
+        "                   -DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER}\n"
     )
     if cmake_args_marker not in patched:
         raise RuntimeError(
@@ -461,7 +461,7 @@ def _patch_vulkan_shader_generator_cmake(
             "no aplicaré un parche parcial."
         )
     patched = patched.replace(cmake_args_marker, cmake_args_replacement, 1)
-    cmake_file.write_text(patched, encoding="utf-8", newline="\\n")
+    cmake_file.write_text(patched, encoding="utf-8", newline="\n")
     _append_build_log(
         log_path,
         "PATCH CMAKE APLICADO",
