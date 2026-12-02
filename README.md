@@ -145,13 +145,9 @@ El sketch [skech.ino](./skech.ino) incluye un servidor HTTP local para que Sinti
 ### Preparar y subir el sketch en Arduino IoT Cloud
 
 1. Abre el Thing existente en Arduino IoT Cloud y su sketch. Usa el archivo `skech.ino` de este proyecto como referencia para actualizar el archivo principal. Conserva el `thingProperties.h`, las variables del Thing y la configuración Wi‑Fi que Arduino Cloud ya generó; no reemplaces ni publiques tus archivos de secretos.
-2. Genera un token local en PowerShell:
+2. Abre Sintia y entra en **Ajustes → ESP32 en la red local**. Pulsa **Generar y copiar token**. Sintia crea un token aleatorio seguro y lo coloca en el campo de configuración y en el portapapeles.
 
-   ```powershell
-   python -c "import secrets; print(secrets.token_urlsafe(32))"
-   ```
-
-3. En el archivo privado `arduino_secrets.h` del Thing, agrega la definición siguiente con el resultado del comando. No uses literalmente el texto de ejemplo:
+3. En el archivo privado `arduino_secrets.h` del Thing, agrega la definición siguiente y pega el token generado. No uses literalmente el texto de ejemplo:
 
    ```cpp
    #define SECRET_SINTIA_LOCAL_TOKEN "PEGA_AQUI_EL_TOKEN_GENERADO"
@@ -159,7 +155,7 @@ El sketch [skech.ino](./skech.ino) incluye un servidor HTTP local para que Sinti
 
    Debe tener al menos 32 caracteres. Usa exactamente el mismo token en Sintia. No lo pongas en `skech.ino`, el README, ni en un repositorio público.
 4. Compila y sube el sketch actualizado desde Arduino IoT Cloud. Abre el Monitor Serie a **9600 baudios**. Cuando el ESP32 se conecte al Wi‑Fi, copia la IP que aparece después de `Sintia LAN control ready at http://`. Si ves `Sintia LAN control disabled`, revisa que el token esté definido correctamente.
-5. En Sintia, abre **Ajustes → ESP32 en la red local**. Escribe `http://` seguido de la IP (por ejemplo, `http://192.168.1.50`), pega el mismo token y pulsa **Conectar y buscar**.
+5. En Sintia, escribe `http://` seguido de la IP (por ejemplo, `http://192.168.1.50`). El token generado ya estará en el campo; si cerraste Ajustes, pégalo de nuevo. Pulsa **Conectar y buscar**.
 6. Selecciona una salida disponible, escribe el nombre que quieras usar al hablar y pulsa **Agregar salida**. Repite para las salidas que autorices. Prueba con **Activar** y **Desactivar** y luego prueba una orden de voz, por ejemplo «activa el riego uno» o «desactiva la zona dos».
 
 ### Salidas que reconoce el sketch
