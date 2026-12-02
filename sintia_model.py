@@ -469,8 +469,8 @@ class SentenceChunker:
         return rest
 
 
-def system_prompt() -> str:
-    """Return the base prompt with the current local date and time."""
+def system_prompt(memory_context: str = "") -> str:
+    """Return the base prompt, current local date/time, and relevant local memories."""
     days = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
     months = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
               "agosto", "septiembre", "octubre", "noviembre", "diciembre")
@@ -558,6 +558,7 @@ class ClaudeConversation:
         cancel,
         say: Callable[[str], bool],
         persist: Callable[[], None],
+        memory_store: Any = None,
     ):
         self.client = client
         self.model_name = model_name
@@ -565,6 +566,7 @@ class ClaudeConversation:
         self.cancel = cancel
         self.say = say
         self.persist = persist
+        self.memory_store = memory_store
         self.active_stream = None
 
     def close_active_stream(self):
@@ -588,7 +590,9 @@ class ClaudeConversation:
             with self.client.messages.stream(
                 model=self.model_name,
                 max_tokens=400,
-                system=system_prompt(),
+                system=system_prompt(
+                    self.memory_store.search(text) if self.memory_store is not None else ""
+                ),
                 messages=self.history,
             ) as stream:
                 self.active_stream = stream
@@ -607,6 +611,11 @@ class ClaudeConversation:
             self.active_stream = None
             answer = "".join(parts).strip()
             if answer:
+                if self.memory_store is not None and not self.cancel.is_set():
+                    try:
+                        self.memory_store.add_turn(text, answer)
+                    except Exception as ex:  # noqa: BLE001
+                        log.warning("No pude guardar el recuerdo local: %s", ex)
                 if self.cancel.is_set():
                     answer += "\n[respuesta interrumpida por el usuario]"
                 self.history.append({"role": "assistant", "content": answer})
