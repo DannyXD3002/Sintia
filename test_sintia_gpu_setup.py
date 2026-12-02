@@ -121,6 +121,54 @@ class GpuSetupTests(unittest.TestCase):
             self.assertIn("-DCMAKE_INSTALL_RPATH=$ORIGIN", environment["CMAKE_ARGS"])
             self.assertIn("-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON", environment["CMAKE_ARGS"])
 
+
+    def test_windows_build_environment_uses_vs_generator_without_compiler_overrides(self):
+        environment = {
+            "PATH": "C:/Windows/System32",
+            "CC": "broken-cl-path",
+            "CXX": "broken-cl-path",
+            "CMAKE_C_COMPILER": "broken-cl-path",
+            "CMAKE_CXX_COMPILER": "broken-cl-path",
+        }
+        sintia_gpu_setup._configure_windows_build_environment(
+            environment, Path("C:/VulkanSDK")
+        )
+
+        self.assertEqual(environment["CMAKE_GENERATOR"], "Visual Studio 17 2022")
+        self.assertEqual(environment["CMAKE_GENERATOR_PLATFORM"], "x64")
+        self.assertEqual(environment["VULKAN_SDK"], "C:/VulkanSDK")
+        for key in ("CC", "CXX", "CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER"):
+            self.assertNotIn(key, environment)
+
+    def test_vulkan_build_failure_records_cpu_fallback_and_real_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / "env"
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (
+                patch.object(sintia_gpu_setup.platform, "system", return_value="Windows"),
+                patch.object(sintia_gpu_setup, "gpu_inventory", return_value=["Intel UHD"]),
+                patch.object(sintia_gpu_setup, "_installed_gpu_backends", return_value=[]),
+                patch.object(sintia_gpu_setup, "_confirm_install", return_value=True),
+                patch.object(
+                    sintia_gpu_setup,
+                    "_ensure_windows_toolchain",
+                    return_value=(Path("VsDevCmd.bat"), Path("C:/VulkanSDK"), "git"),
+                ),
+                patch.object(
+                    sintia_gpu_setup,
+                    "_build_and_install_vulkan",
+                    side_effect=RuntimeError("No CMAKE_C_COMPILER could be found"),
+                ),
+                contextlib.redirect_stdout(stdout),
+                contextlib.redirect_stderr(stderr),
+            ):
+                result = sintia_gpu_setup.prepare_gpu(env_file)
+
+            self.assertEqual(result, 0)
+            self.assertIn('SINTIA_ASR_USE_GPU="0"', env_file.read_text(encoding="utf-8"))
+            self.assertIn("No CMAKE_C_COMPILER could be found", stderr.getvalue())
+            self.assertIn("Se continuará con CPU", stderr.getvalue())
+
     def test_broken_whisper_binding_does_not_report_gpu_backend(self):
         with (
             patch.object(
