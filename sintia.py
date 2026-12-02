@@ -1060,11 +1060,20 @@ class SintiaApp:
 # ------------------------------------------------------------------ Doctor
 def run_doctor(ping: bool = False) -> int:
     """Revisa uno por uno lo que Sintia necesita. Devuelve 0 si no hay nada roto."""
+    # Windows puede iniciar Python con CP1252 aunque el diagnóstico incluya Unicode.
+    # Reconfigurar ambos flujos evita que un símbolo de estado cierre --doctor.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     fails = 0
 
     def row(state: str, label: str, detail: str = ""):
         nonlocal fails
-        mark = {"ok": "✔", "warn": "!", "fail": "✘"}[state]
+        mark = {"ok": "[OK]", "warn": "[WARN]", "fail": "[ERROR]"}[state]
         fails += state == "fail"
         print(f"  {mark} {label}" + (f" — {detail}" if detail else ""))
 
