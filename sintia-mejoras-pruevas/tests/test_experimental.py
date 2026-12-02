@@ -1,5 +1,6 @@
-import tempfile,unittest
+import tempfile,unittest,sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from memory import SmartMemory,categorize
 from personality import detect_context,personality_context
 from voice import AdaptiveVAD
