@@ -100,6 +100,26 @@ class GpuSetupTests(unittest.TestCase):
             self.assertIn('SINTIA_ASR_USE_GPU="auto"', env_file.read_text(encoding="utf-8"))
             build.assert_called_once()
 
+    def test_windows_vulkan_workspace_defaults_to_short_root(self):
+        with (
+            patch.object(sintia_gpu_setup.platform, "system", return_value="Windows"),
+            patch.dict(os.environ, {"SystemDrive": "C:"}, clear=False),
+        ):
+            workspace = sintia_gpu_setup._vulkan_work_directory()
+
+        self.assertEqual(str(workspace), r"C:\SintiaBuild")
+
+    def test_vulkan_workspace_can_be_overridden(self):
+        with patch.dict(
+            os.environ,
+            {"SINTIA_VULKAN_BUILD_DIR": r"D:\Builds\Sintia"},
+            clear=False,
+        ):
+            workspace = sintia_gpu_setup._vulkan_work_directory()
+
+        self.assertEqual(str(workspace), r"D:\Builds\Sintia")
+
+
     def test_build_environment_removes_sintia_secrets_and_generator_override(self):
         with patch.dict(
             os.environ,
