@@ -449,9 +449,9 @@ def _build_and_install_vulkan(git: str, vsdevcmd: Path | None = None, sdk: Path 
                 errors="replace",
             )
             if build_result.returncode != 0:
-                output = (build_result.stdout or "") + "\\n" + (build_result.stderr or "")
-                tail = "\\n".join(output.splitlines()[-45:]).strip()
-                detail = f"\\nÚltimas líneas del compilador:\\n{tail}" if tail else ""
+                output = (build_result.stdout or "") + "\n" + (build_result.stderr or "")
+                tail = "\n".join(output.splitlines()[-45:]).strip()
+                detail = f"\nÚltimas líneas del compilador:\n{tail}" if tail else ""
                 raise RuntimeError(
                     f"La compilación de pywhispercpp/Vulkan terminó con código "
                     f"{build_result.returncode}.{detail}"
