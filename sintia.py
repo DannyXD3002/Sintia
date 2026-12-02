@@ -30,7 +30,7 @@ from sintia_audio import (
     pick_rate as _pick_rate,
     rms_level,
 )
-from sintia_model import (
+from sintia_memory import LocalMemory\nfrom sintia_model import (
     MAX_HISTORY,
     MAX_HISTORY_CHARS,
     ClaudeConversation,
@@ -439,7 +439,7 @@ class SintiaApp:
         self.conversation: ClaudeConversation | None = None
         self.voice: Voice | None = None
         self.history = load_history() if REMEMBER else []
-        self.smart_home = HomeAssistantController(DATA_DIR / "home_assistant.json")
+        self.memory_store = LocalMemory(DATA_DIR / "memory.sqlite3", enabled=REMEMBER)\n        self.smart_home = HomeAssistantController(DATA_DIR / "home_assistant.json")
         self.esp32 = Esp32Controller(DATA_DIR / "esp32_lan.json")
         self.settings_window = None
 
@@ -529,7 +529,8 @@ class SintiaApp:
             )
             if self.claude is not None:
                 self.conversation = ClaudeConversation(
-                    self.claude, CLAUDE_MODEL, self.history, self.cancel, self.voice.say, self.persist
+                    self.claude, CLAUDE_MODEL, self.history, self.cancel, self.voice.say, self.persist,
+                    self.memory_store,
                 )
             SetLogLevel(-1)
             self.set_state("thinking", "Cargando reconocimiento de voz…")
@@ -613,6 +614,7 @@ class SintiaApp:
                     self.cancel,
                     self.voice.say,
                     self.persist,
+                    self.memory_store,
                 )
         else:
             self.set_state("idle", "Cargando…")
@@ -929,6 +931,7 @@ class SintiaApp:
             self.set_state("thinking", f"“{text}”")
             if FORGET_RE.search(text):
                 self.history.clear()
+                self.memory_store.clear()
                 self.persist()
                 self.say_fixed("Listo, empecemos de cero.")
             else:
