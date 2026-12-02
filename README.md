@@ -198,3 +198,23 @@ Windows:
 .\.venv\Scripts\python.exe .\sintia.py --doctor
 .\.venv\Scripts\python.exe .\sintia.py --ping
 ```
+
+
+## Memoria local de largo plazo
+
+Sintia conserva dos capas de memoria en el equipo:
+
+- **Historial reciente:** mantiene el contexto inmediato de la conversación en `history.json`.
+- **Memoria de largo plazo:** guarda turnos completos en una base SQLite local (`memory.sqlite3`) y recupera los más relacionados con la consulta actual para añadirlos al contexto del modelo.
+
+La memoria de largo plazo funciona sin modelos de embeddings ni servicios externos: usa coincidencia de términos local. No modifica ni entrena el modelo de IA. La respuesta se genera con el proveedor configurado (actualmente Claude), que recibe los recuerdos recuperados como contexto.
+
+Ubicación de los datos:
+- Linux: `~/.local/share/sintia/memory.sqlite3` (o `$XDG_DATA_HOME/sintia/memory.sqlite3`).
+- Windows: `%LOCALAPPDATA%\Sintia\memory.sqlite3`.
+
+La memoria se activa junto con el historial persistente. Para desactivar ambos, configura `SINTIA_REMEMBER=0`. La orden de voz para olvidar la conversación también borra los recuerdos de largo plazo. La base local conserva como máximo los últimos 1000 turnos.
+
+Los recuerdos son locales al equipo y no se sincronizan entre instalaciones. Cuando Sintia consulta un recuerdo relevante, el texto recuperado se envía al proveedor de IA como parte de la solicitud, igual que el historial de conversación.
+
+Pruebas: `python -m unittest test_sintia_memory.py`.
