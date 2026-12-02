@@ -425,8 +425,9 @@ def _patch_vulkan_shader_generator_cmake(
     pattern = r"(ExternalProject_Add\(\s*vulkan-shaders-gen\s*)"
     replacement = (
         r"\1"
-        'CMAKE_GENERATOR "${CMAKE_GENERATOR}"\\n'
+        'CMAKE_GENERATOR "${CMAKE_GENERATOR}"\n'
         '    CMAKE_GENERATOR_PLATFORM "${CMAKE_GENERATOR_PLATFORM}"\n'
+        '    CMAKE_GENERATOR_TOOLSET "${CMAKE_GENERATOR_TOOLSET}"\n'
     )
     patched, count = re.subn(pattern, replacement, original, count=1)
     if count != 1:
