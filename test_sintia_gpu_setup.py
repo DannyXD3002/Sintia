@@ -224,6 +224,9 @@ class GpuSetupTests(unittest.TestCase):
                 "ExternalProject_Add(\n"
                 "    vulkan-shaders-gen\n"
                 "    SOURCE_DIR ./vulkan-shaders\n"
+                "    CMAKE_ARGS -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/$<CONFIG>\n"
+                "               -DCMAKE_INSTALL_BINDIR=.\n"
+                "               -DCMAKE_BUILD_TYPE=$<CONFIG>\n"
                 ")\n",
                 encoding="utf-8",
             )
@@ -239,6 +242,18 @@ class GpuSetupTests(unittest.TestCase):
             )
             self.assertIn(
                 'CMAKE_GENERATOR_TOOLSET "${CMAKE_GENERATOR_TOOLSET}"',
+                patched,
+            )
+            self.assertIn(
+                'CMAKE_GENERATOR_INSTANCE "${CMAKE_GENERATOR_INSTANCE}"',
+                patched,
+            )
+            self.assertIn(
+                '-DCMAKE_C_COMPILER:FILEPATH=${CMAKE_C_COMPILER}',
+                patched,
+            )
+            self.assertIn(
+                '-DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER}',
                 patched,
             )
 
