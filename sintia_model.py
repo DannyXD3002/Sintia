@@ -479,7 +479,10 @@ def system_prompt(memory_context: str = "") -> str:
         f"{days[now.tm_wday]} {now.tm_mday} de {months[now.tm_mon - 1]} de "
         f"{now.tm_year}, {now.tm_hour:02d}:{now.tm_min:02d}"
     )
-    return f"{SYSTEM_PROMPT}\n\nFecha y hora actuales: {current_time}."
+    prompt = f"{SYSTEM_PROMPT}\n\nFecha y hora actuales: {current_time}."
+    if memory_context.strip():
+        prompt += "\n\n" + memory_context.strip()
+    return prompt
 
 
 def friendly_error(ex: Exception, anthropic_module: Any, model_name: str) -> str:
