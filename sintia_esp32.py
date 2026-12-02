@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import secrets
 import threading
 import unicodedata
 from urllib.error import HTTPError, URLError
@@ -86,6 +87,11 @@ def validate_esp32_token(value: str) -> str:
     if not isinstance(value, str) or not _TOKEN_RE.fullmatch(value.strip()):
         raise ValueError("El token local debe tener entre 32 y 128 caracteres seguros.")
     return value.strip()
+
+
+def generate_esp32_token() -> str:
+    """Generate a cryptographically secure bearer token for the local ESP32 API."""
+    return secrets.token_urlsafe(32)
 
 
 def _normalize(value: str) -> str:
