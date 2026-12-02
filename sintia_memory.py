@@ -6,9 +6,11 @@ without requiring an embedding model or an external service.
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -35,6 +37,8 @@ class LocalMemory:
         self._lock = threading.RLock()
         if self.enabled:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            if os.name != "nt":
+                os.chmod(self.path.parent, 0o700)
             with self._connect() as db:
                 db.execute(
                     """CREATE TABLE IF NOT EXISTS memories (
@@ -47,12 +51,22 @@ class LocalMemory:
                 db.execute(
                     "CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at)"
                 )
+            if os.name != "nt":
+                os.chmod(self.path, 0o600)
 
+    @contextmanager
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=10)
-        db.execute("PRAGMA journal_mode=WAL")
-        db.execute("PRAGMA synchronous=NORMAL")
-        return db
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     @staticmethod
     def _terms(text: str) -> set[str]:
